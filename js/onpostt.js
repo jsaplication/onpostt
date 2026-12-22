@@ -508,13 +508,20 @@
   }
 
   function matchesFilter(block, filter) {
-    if (!block || block.mode !== filter.mode) return false;
+    if (!block || !filter) return false;
+
+    // O relay entrega tombstones de mensagem às assinaturas `message` dos dois
+    // participantes. Um bloco `delete` não carrega from/to/app (o alvo fica na
+    // query), então as checagens de conteúdo abaixo não se aplicam: o relay já
+    // selecionou quem deve recebê-lo.
+    var messageTombstone = filter.mode === 'message' && block.mode === 'delete';
+    if (!messageTombstone && block.mode !== filter.mode) return false;
     if (filter.id && block.id !== filter.id) return false;
-    if (filter.app && block.app !== filter.app) return false;
+    if (!messageTombstone && filter.app && block.app !== filter.app) return false;
     if (filter.since !== undefined && block.created_at < filter.since) return false;
     if (filter.until !== undefined && block.created_at > filter.until) return false;
 
-    if (filter.pubkey) {
+    if (!messageTombstone && filter.pubkey) {
       if (block.mode === 'message') {
         var from = queryValue(block, 'from');
         var to = queryValue(block, 'to');
@@ -524,9 +531,11 @@
       }
     }
 
-    if (filter.topic && blockTopics(block).indexOf(filter.topic) === -1) return false;
+    if (!messageTombstone && filter.topic && blockTopics(block).indexOf(filter.topic) === -1) {
+      return false;
+    }
 
-    if (Array.isArray(filter.query)) {
+    if (!messageTombstone && Array.isArray(filter.query)) {
       for (var i = 0; i < filter.query.length; i += 1) {
         var pair = filter.query[i];
         if (!Array.isArray(pair) || pair.length !== 2) return false;
@@ -657,6 +666,266 @@
   }
 
   /* ---------------------------------------------------------------------- */
+  /* Mídia                                                                  */
+  /* ---------------------------------------------------------------------- */
+
+  var MEDIA_KINDS = ['image', 'video', 'audio', 'file'];
+
+  function mediaKindForMime(mime) {
+    var value = typeof mime === 'string' ? mime.split(';')[0].trim().toLowerCase() : '';
+    if (value.indexOf('image/') === 0) return 'image';
+    if (value.indexOf('video/') === 0) return 'video';
+    if (value.indexOf('audio/') === 0) return 'audio';
+    return 'file';
+  }
+
+  async function toBytes(input) {
+    if (input instanceof ArrayBuffer) return new Uint8Array(input);
+    if (ArrayBuffer.isView(input)) {
+      return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    }
+    if (root.Blob && input instanceof root.Blob) {
+      return new Uint8Array(await input.arrayBuffer());
+    }
+    if (typeof input === 'string') return encoder.encode(input);
+    throw new Error('Tipo de dados não suportado para mídia.');
+  }
+
+  async function sha256Bytes(input) {
+    if (!subtle) throw new Error('WebCrypto indisponível.');
+    var bytes = await toBytes(input);
+    var digest = await subtle.digest('SHA-256', bytes);
+    return bytesToHex(new Uint8Array(digest));
+  }
+
+  async function importRawAesKey(bytes, usage) {
+    return subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, [usage]);
+  }
+
+  /**
+   * Cifra bytes de mídia com chave aleatória por arquivo.
+   * A chave/IV viajam apenas dentro do envelope E2E da mensagem.
+   */
+  async function encryptMediaBytes(input) {
+    if (!subtle) throw new Error('WebCrypto indisponível.');
+    var bytes = await toBytes(input);
+    var key = new Uint8Array(32);
+    var iv = new Uint8Array(12);
+    root.crypto.getRandomValues(key);
+    root.crypto.getRandomValues(iv);
+    var cryptoKey = await importRawAesKey(key, 'encrypt');
+    var ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv: iv }, cryptoKey, bytes);
+    var output = new Uint8Array(ciphertext);
+    return {
+      ciphertext: output,
+      key: bytesToHex(key),
+      iv: bytesToHex(iv),
+      sha256: await sha256Bytes(output),
+      size: output.byteLength,
+      mime: 'application/octet-stream',
+    };
+  }
+
+  async function decryptMediaBytes(input, keyHex, ivHex) {
+    if (!subtle) throw new Error('WebCrypto indisponível.');
+    if (typeof keyHex !== 'string' || keyHex.length !== 64) {
+      throw new Error('Chave de mídia inválida.');
+    }
+    if (typeof ivHex !== 'string' || ivHex.length !== 24) {
+      throw new Error('IV de mídia inválido.');
+    }
+    var bytes = await toBytes(input);
+    var cryptoKey = await importRawAesKey(hexToBytes(keyHex), 'decrypt');
+    var plaintext = await subtle.decrypt(
+      { name: 'AES-GCM', iv: hexToBytes(ivHex) },
+      cryptoKey,
+      bytes
+    );
+    return new Uint8Array(plaintext);
+  }
+
+  /**
+   * Assina o token de upload. O relay amarra pubkey, nonce, tipo, tamanho e
+   * hash, impedindo troca de conteúdo ou replay.
+   */
+  async function signMediaToken(privateKeyHex, meta) {
+    if (!isValidPrivateKey(privateKeyHex)) throw new Error('Chave privada inválida.');
+    var settings = meta || {};
+    var kind = settings.kind;
+    if (MEDIA_KINDS.indexOf(kind) === -1) throw new Error('Tipo de mídia inválido.');
+    if (!Number.isSafeInteger(settings.size) || settings.size <= 0) {
+      throw new Error('Tamanho de mídia inválido.');
+    }
+    if (typeof settings.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(settings.sha256)) {
+      throw new Error('Hash de mídia inválido.');
+    }
+
+    var viewer = publicKeyOf(privateKeyHex);
+    var createdAt = Math.floor(Date.now() / 1000);
+    var nonce = randomNonce();
+    var encrypted = Boolean(settings.encrypted);
+    var message = [
+      'onpostt-media-v1:' + viewer.toLowerCase(),
+      createdAt,
+      nonce,
+      kind,
+      encrypted ? '1' : '0',
+      settings.size,
+      settings.sha256.toLowerCase(),
+    ].join(':');
+
+    var signature = ec
+      .keyFromPrivate(privateKeyHex, 'hex')
+      .sign(await sha256(message))
+      .toDER('hex');
+
+    return {
+      viewer: viewer,
+      created_at: createdAt,
+      nonce: nonce,
+      kind: kind,
+      encrypted: encrypted,
+      size: settings.size,
+      sha256: settings.sha256.toLowerCase(),
+      sig: signature,
+    };
+  }
+
+  function base64ToBytes(value) {
+    if (typeof value !== 'string' || !value) throw new Error('Base64 inválido.');
+    var binary = root.atob ? root.atob(value) : Buffer.from(value, 'base64').toString('binary');
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function bytesToBlob(bytes, mime) {
+    return new root.Blob([bytes], { type: mime || 'application/octet-stream' });
+  }
+
+  function loadMediaElement(tag, url) {
+    return new Promise(function (resolve) {
+      var node = root.document.createElement(tag);
+      var settled = false;
+      function finish(data) {
+        if (settled) return;
+        settled = true;
+        node.removeAttribute('src');
+        resolve(data);
+      }
+      node.preload = 'metadata';
+      node.muted = true;
+      node.onloadedmetadata = function () {
+        finish({
+          width: node.videoWidth || null,
+          height: node.videoHeight || null,
+          duration: Number.isFinite(node.duration) ? node.duration : null,
+        });
+      };
+      node.onerror = function () {
+        finish({ width: null, height: null, duration: null });
+      };
+      node.src = url;
+    });
+  }
+
+  async function probeMediaFile(file) {
+    if (!root.document || !root.URL || typeof root.URL.createObjectURL !== 'function') {
+      return { width: null, height: null, duration: null };
+    }
+    var kind = mediaKindForMime(file.type);
+    if (kind !== 'image' && kind !== 'video' && kind !== 'audio') {
+      return { width: null, height: null, duration: null };
+    }
+    var url = root.URL.createObjectURL(file);
+    try {
+      if (kind === 'image') {
+        return await new Promise(function (resolve) {
+          var image = root.document.createElement('img');
+          image.onload = function () {
+            resolve({
+              width: image.naturalWidth || null,
+              height: image.naturalHeight || null,
+              duration: null,
+            });
+          };
+          image.onerror = function () {
+            resolve({ width: null, height: null, duration: null });
+          };
+          image.src = url;
+        });
+      }
+      return await loadMediaElement(kind === 'video' ? 'video' : 'audio', url);
+    } finally {
+      root.URL.revokeObjectURL(url);
+    }
+  }
+
+  /**
+   * Prepara um arquivo para upload.
+   *
+   * Imagens JPEG/PNG são redimensionadas/comprimidas no navegador; GIF/WebP/AVIF
+   * e vídeos/áudios são mantidos como estão (sem transcodificar no relay).
+   */
+  async function prepareMedia(file, options) {
+    if (!file || typeof file.type !== 'string') throw new Error('Arquivo inválido.');
+    var settings = isPlainObject(options) ? options : {};
+    var kind = mediaKindForMime(file.type);
+    var maxBytes = Number(settings.maxBytes) || 10 * 1024 * 1024;
+
+    if (kind === 'image') {
+      var imageMime = file.type.split(';')[0].toLowerCase();
+      if ((imageMime === 'image/jpeg' || imageMime === 'image/png') && root.document) {
+        var prepared = await prepareImageFile(file, {
+          maxDimension: settings.maxImageDimension || 2048,
+          maxBytes: settings.maxImageBytes || Math.min(maxBytes, 4 * 1024 * 1024),
+          maxSourceBytes: settings.maxSourceBytes || 32 * 1024 * 1024,
+          mime: imageMime,
+        });
+        var bytes = base64ToBytes(prepared.data);
+        return {
+          file: file,
+          blob: bytesToBlob(bytes, imageMime),
+          kind: 'image',
+          mime: imageMime,
+          size: bytes.length,
+          width: prepared.width,
+          height: prepared.height,
+          duration: null,
+          originalName: file.name || '',
+        };
+      }
+      if (file.size > maxBytes) throw new Error('A imagem é grande demais.');
+      var imageInfo = await probeMediaFile(file);
+      return {
+        file: file,
+        blob: file,
+        kind: 'image',
+        mime: imageMime,
+        size: file.size,
+        width: imageInfo.width,
+        height: imageInfo.height,
+        duration: null,
+        originalName: file.name || '',
+      };
+    }
+
+    if (file.size > maxBytes) throw new Error('O arquivo é grande demais.');
+    var info = await probeMediaFile(file);
+    return {
+      file: file,
+      blob: file,
+      kind: kind,
+      mime: file.type.split(';')[0].toLowerCase() || 'application/octet-stream',
+      size: file.size,
+      width: info.width,
+      height: info.height,
+      duration: info.duration,
+      originalName: file.name || '',
+    };
+  }
+
+  /* ---------------------------------------------------------------------- */
   /* Objeto público                                                         */
   /* ---------------------------------------------------------------------- */
 
@@ -729,6 +998,14 @@
     isValidReaction: isValidReaction,
     sanitizeFilter: sanitizeFilter,
     prepareImage: prepareImageFile,
+    prepareMedia: prepareMedia,
+    mediaKindForMime: mediaKindForMime,
+    sha256Bytes: sha256Bytes,
+    encryptMediaBytes: encryptMediaBytes,
+    decryptMediaBytes: decryptMediaBytes,
+    signMediaToken: signMediaToken,
+    base64ToBytes: base64ToBytes,
+    bytesToBlob: bytesToBlob,
     hexToBytes: hexToBytes,
     buf2hex: function (buffer) {
       return bytesToHex(new Uint8Array(buffer));

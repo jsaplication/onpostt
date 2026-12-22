@@ -5,83 +5,35 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
 
-  <!-- SEO -->
-  <title>Onpostt — Sua voz. Suas chaves. Sua rede.</title>
-
-  <meta
-    name="description"
-    content="Onpostt é um protocolo de rede social descentralizado e resistente à censura, baseado em chaves criptográficas e relays independentes. Sua identidade, sua voz, sua liberdade."
-  >
-
-  <meta
-    name="keywords"
-    content="Onpostt, rede social descentralizada, protocolo social, resistência à censura, chaves privadas, relays, identidade digital, liberdade de expressão, web3"
-  >
-
+  <title>Onpostt — Sua rede descentralizada</title>
+  <meta name="description" content="Rede social descentralizada baseada em chaves criptográficas.">
   <meta name="author" content="Onpostt">
   <meta name="robots" content="index, follow">
-  <meta name="googlebot" content="index, follow">
   <meta name="referrer" content="strict-origin-when-cross-origin">
 
-  <!-- Idioma e tema -->
   <meta http-equiv="content-language" content="pt-BR">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#1e1928">
 
-  <!-- URL canônica -->
   <link rel="canonical" href="https://onpostt.com/">
 
-  <!-- Open Graph -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Onpostt">
-  <meta
-    property="og:title"
-    content="Onpostt — Sua voz. Suas chaves. Sua rede."
-  >
-  <meta
-    property="og:description"
-    content="Uma nova forma de se conectar. Conheça o Onpostt, um protocolo social descentralizado e resistente à censura, construído para devolver a você o controle da sua identidade digital."
-  >
+  <meta property="og:title" content="Onpostt — Sua rede descentralizada">
+  <meta property="og:description" content="Rede social descentralizada baseada em chaves criptográficas.">
   <meta property="og:url" content="https://onpostt.com/">
   <meta property="og:locale" content="pt_BR">
-  <meta
-    property="og:image"
-    content="https://onpostt.com/images/og-onpostt.png"
-  >
-  <meta
-    property="og:image:alt"
-    content="Onpostt — Sua voz. Suas chaves. Sua rede."
-  >
+  <meta property="og:image" content="https://onpostt.com/images/og-onpostt.png">
 
-  <!-- Twitter / X -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta
-    name="twitter:title"
-    content="Onpostt — Sua voz. Suas chaves. Sua rede."
-  >
-  <meta
-    name="twitter:description"
-    content="Um protocolo social descentralizado, resistente à censura e baseado em chaves criptográficas e relays independentes."
-  >
-  <meta
-    name="twitter:image"
-    content="https://onpostt.com/images/og-onpostt.png"
-  >
+  <meta name="twitter:title" content="Onpostt — Sua rede descentralizada">
+  <meta name="twitter:description" content="Rede social descentralizada baseada em chaves criptográficas.">
+  <meta name="twitter:image" content="https://onpostt.com/images/og-onpostt.png">
 
-  <!-- Favicons -->
   <link rel="icon" href="/favicon.ico" sizes="any">
-  <link
-    rel="icon"
-    type="image/png"
-    href="/images/favicon-32x32.png"
-    sizes="32x32"
-  >
-  <link
-    rel="apple-touch-icon"
-    href="/images/apple-touch-icon.png"
-  >
+  <link rel="icon" type="image/png" href="/images/favicon-32x32.png" sizes="32x32">
+  <link rel="apple-touch-icon" href="/images/apple-touch-icon.png">
 
-  <!-- CSS -->
   <link rel="stylesheet" href="/css/site.css">
   <link rel="stylesheet" href="/css/style.css">
 </head>
@@ -134,7 +86,6 @@
         </button>
       </nav>
 
-
       <div class="demo-identity">
         <span class="pill" id="net-status"><span class="status-dot" aria-hidden="true"></span><span id="net-label">conectando</span></span>
         <div class="profile-menu" id="profile-menu">
@@ -180,32 +131,26 @@
           <form class="card compose" id="compose-form" autocomplete="off">
             <label class="field">
               <span>Novo post</span>
-              <textarea class="textarea" id="post-content" maxlength="4000" placeholder="O que está acontecendo? Use #tópicos no texto e cole um link para gerar uma prévia."></textarea>
+              <textarea class="textarea" id="post-content" maxlength="4000" placeholder="O que está acontecendo? Use #tópicos e cole links para prévias."></textarea>
             </label>
             <div class="topic-chips compose-topic-chips" id="compose-topic-chips" hidden></div>
-            <p class="faint small compose-topic-hint" id="compose-topic-hint">Digite #tópicos no texto. Até 5 são publicados automaticamente.</p>
+            <p class="faint small compose-topic-hint" id="compose-topic-hint">Até 5 tópicos publicados automaticamente.</p>
             <div class="link-previews compose-link-previews" id="compose-link-previews" hidden></div>
             <div class="compose-media">
-              <label class="compose-photo-button" title="Adicionar foto">
-                <span class="sr-only">Adicionar foto</span>
+              <label class="compose-photo-button" title="Adicionar fotos, vídeos ou arquivos">
+                <span class="sr-only">Adicionar fotos, vídeos ou arquivos</span>
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                   <path d="M4 8.5h3.2l1.5-2.1h6.6l1.5 2.1H20a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-7.5a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
                   <circle cx="12" cy="13.4" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/>
                 </svg>
-                <input type="file" id="post-image" accept="image/jpeg,image/png" hidden>
+                <input type="file" id="post-media" accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,audio/mpeg,audio/ogg,audio/wav,audio/mp4,audio/webm,audio/flac,application/pdf,application/zip" multiple hidden>
               </label>
-              <span class="faint small" id="image-hint">JPEG ou PNG, redimensionada no navegador para até 500px.</span>
+              <span class="faint small" id="image-hint">Fotos, vídeos e áudios · até 10 arquivos.</span>
             </div>
-            <div class="image-preview" id="image-preview" hidden>
-              <img id="image-preview-img" alt="Prévia da foto selecionada">
-              <div class="image-preview-info">
-                <span class="small" id="image-meta"></span>
-                <button type="button" class="btn btn-small" id="remove-image">Remover</button>
-              </div>
-            </div>
+            <div class="media-queue" id="compose-media-list" hidden></div>
             <div class="form-actions">
               <button type="submit" class="btn btn-primary" id="publish-button">Publicar</button>
-              <span class="faint small" id="compose-hint">Assinado com sua chave local.</span>
+              <span class="faint small" id="compose-hint">Assinado localmente.</span>
             </div>
           </form>
 
@@ -224,7 +169,7 @@
           </div>
           <div class="empty-state" id="feed-empty" hidden>
             <p id="feed-empty-title">Nenhum post ainda.</p>
-            <p class="muted small" id="feed-empty-note">Publique o primeiro bloco para ver o protocolo em ação.</p>
+            <p class="muted small" id="feed-empty-note">Publique o primeiro bloco para começar.</p>
           </div>
         </div>
 
@@ -240,10 +185,9 @@
           <p class="trending-empty faint small" id="trending-empty" hidden>Carregando tópicos…</p>
           <p class="faint small" id="trending-status" aria-live="polite"></p>
           <div class="trending-note">
-            <strong>Crie um tópico</strong>
+            <strong>Tópicos</strong>
             <p class="faint small mb-0">
-              Adicione um nome em <em>Tópicos</em> ao publicar. Qualquer pessoa
-              pode criar e usar tópicos; o ranking conta posts distintos.
+              Adicione tópicos ao publicar para entrar no ranking.
             </p>
           </div>
         </aside>
@@ -265,7 +209,7 @@
       <div class="notification-list" id="notification-list" aria-live="polite"></div>
       <div class="empty-state" id="notifications-empty" hidden>
         <p>Nenhuma notificação.</p>
-        <p class="muted small">Quando alguém curtir, reagir ou comentar em um bloco seu, a interação aparecerá aqui.</p>
+        <p class="muted small">Interações em suas publicações aparecerão aqui.</p>
       </div>
     </section>
 
@@ -273,7 +217,7 @@
       <div class="demo-head">
         <div>
           <h1 id="profiles-title">Buscar usuários</h1>
-          <p class="faint small mb-0">Encontre pessoas pelo nome ou pela pubkey.</p>
+          <p class="faint small mb-0">Encontre pessoas pelo nome ou chave.</p>
         </div>
         <button type="button" class="btn btn-small" id="refresh-profiles">Atualizar</button>
       </div>
@@ -281,13 +225,12 @@
       <section class="card profile-search" aria-labelledby="profiles-search-title">
         <label class="field">
           <span id="profiles-search-title">Buscar usuário</span>
-          <input class="input" id="profiles-search" type="search" placeholder="Nome ou pubkey" autocomplete="off" spellcheck="false">
+          <input class="input" id="profiles-search" type="search" placeholder="Nome ou chave" autocomplete="off" spellcheck="false">
         </label>
-        <p class="faint small mb-0">A busca compara o nome do perfil e a pubkey, sem diferenciar maiúsculas de minúsculas.</p>
       </section>
 
       <p class="faint small profiles-context" id="profiles-context">
-        Perfis sugeridos a partir de quem você segue, seus seguidores e autores do feed.
+        Perfis sugeridos com base em suas conexões.
       </p>
 
       <div class="profile-grid" id="profiles-list" aria-live="polite"></div>
@@ -296,7 +239,7 @@
       </div>
       <div class="empty-state" id="profiles-empty" hidden>
         <p>Nenhum perfil encontrado.</p>
-        <p class="muted small">Tente outro nome ou uma pubkey completa.</p>
+        <p class="muted small">Tente outro termo de busca.</p>
       </div>
     </section>
 
@@ -304,7 +247,7 @@
       <div class="demo-head">
         <div>
           <h1 id="profile-edit-title">Editar perfil</h1>
-          <p class="faint small mb-0">Atualize sua foto, seu nome e sua bio.</p>
+          <p class="faint small mb-0">Atualize suas informações.</p>
         </div>
         <a class="btn btn-small btn-ghost" href="/perfil.html">Ver meu perfil</a>
       </div>
@@ -317,11 +260,11 @@
             <div class="form-actions">
               <label class="btn btn-small file-button">
                 Adicionar foto
-                <input type="file" id="profile-image" accept="image/jpeg,image/png" hidden>
+                <input type="file" id="profile-image" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
               </label>
               <button type="button" class="btn btn-small btn-ghost" id="remove-profile-image" hidden>Remover foto</button>
             </div>
-            <span class="faint small" id="profile-image-hint">JPEG ou PNG</span>
+            <span class="faint small" id="profile-image-hint">JPEG, PNG, WebP ou GIF (até 10 MB).</span>
           </div>
         </div>
         <div class="form-row">
@@ -336,7 +279,6 @@
         </div>
         <div class="form-actions">
           <button type="submit" class="btn btn-primary" id="save-profile">Salvar perfil</button>
-          <span class="faint small">Publicado como bloco assinado.</span>
         </div>
       </form>
     </section>
@@ -345,7 +287,7 @@
       <div class="demo-head">
         <div>
           <h1 id="settings-title">Configurações</h1>
-          <p class="faint small mb-0">Conta, chaves, relays e sessão em um só lugar.</p>
+          <p class="faint small mb-0">Gerencie sua conta e conexões.</p>
         </div>
       </div>
 
@@ -359,7 +301,7 @@
               <span class="mono small" id="settings-pubkey"></span>
             </div>
           </div>
-          <p class="faint small mb-0">Sua identidade é local. O relay não guarda senha nem chave privada.</p>
+          <p class="faint small mb-0">Sua identidade é armazenada localmente.</p>
           <div class="form-actions">
             <a class="btn btn-small btn-primary" id="settings-profile-link" href="/perfil.html">Ver perfil</a>
             <a class="btn btn-small" id="settings-edit-link" href="/?view=profile-edit">Editar perfil</a>
@@ -368,7 +310,7 @@
 
         <section class="card settings-card" aria-labelledby="settings-keys-title">
           <h2 class="h3" id="settings-keys-title">Chaves e segurança</h2>
-          <p class="faint small">Veja sua chave pública, exporte o cofre cifrado e confira a chave privada da sessão.</p>
+          <p class="faint small">Exporte seu cofre e gerencie suas chaves.</p>
           <div class="form-actions">
             <button type="button" class="btn btn-small" id="settings-keys">Ver chave e cofre</button>
           </div>
@@ -376,7 +318,7 @@
 
         <section class="card settings-card" aria-labelledby="settings-relays-title">
           <h2 class="h3" id="settings-relays-title">Relays</h2>
-          <p class="faint small">Gerencie os relays usados para publicar, ler e receber interações.</p>
+          <p class="faint small">Configure os relays de conexão.</p>
           <div class="form-actions">
             <button type="button" class="btn btn-small" data-open-relays>Gerenciar relays</button>
           </div>
@@ -384,7 +326,7 @@
 
         <section class="card settings-card" aria-labelledby="settings-session-title">
           <h2 class="h3" id="settings-session-title">Sessão</h2>
-          <p class="faint small">Encerre a sessão neste dispositivo. Baixe o cofre antes de sair.</p>
+          <p class="faint small">Encerre sua sessão neste dispositivo.</p>
           <div class="form-actions">
             <button type="button" class="btn btn-small btn-danger" id="settings-logout">Sair</button>
           </div>
@@ -398,7 +340,7 @@
           <div class="direct-sidebar-head">
             <div>
               <h1 id="chat-title">Conversas</h1>
-              <p class="faint small mb-0">Mensagens cifradas de ponta a ponta</p>
+              <p class="faint small mb-0">Mensagens privadas</p>
             </div>
             <button type="button" class="direct-icon-btn" id="toggle-new-chat" aria-label="Nova conversa" aria-expanded="false" title="Nova conversa">✎</button>
           </div>
@@ -406,8 +348,8 @@
           <div class="direct-new-panel" id="new-chat-panel" hidden>
             <form class="direct-new-form" id="open-chat-form" autocomplete="off">
               <label class="direct-new-field">
-                <span class="sr-only">Pubkey do contato</span>
-                <input class="input mono" id="peer-input" placeholder="Pubkey do contato (03… ou 04…)" spellcheck="false">
+                <span class="sr-only">Chave do contato</span>
+                <input class="input mono" id="peer-input" placeholder="Chave do contato (03… ou 04…)" spellcheck="false">
               </label>
               <button type="submit" class="btn btn-primary btn-small">Abrir</button>
             </form>
@@ -415,8 +357,8 @@
             <div class="direct-new-divider" aria-hidden="true"><span>ou escolha um contato</span></div>
 
             <label class="direct-new-search">
-              <span class="sr-only">Buscar contato que você segue por nome ou pubkey</span>
-              <input class="input" id="new-chat-search" type="search" placeholder="Buscar por nome ou pubkey" autocomplete="off" spellcheck="false">
+              <span class="sr-only">Buscar contato</span>
+              <input class="input" id="new-chat-search" type="search" placeholder="Buscar por nome ou chave" autocomplete="off" spellcheck="false">
             </label>
 
             <div class="new-chat-list" id="new-chat-list" aria-live="polite"></div>
@@ -427,13 +369,12 @@
             <input class="input" id="contact-search" type="search" placeholder="Buscar conversa" autocomplete="off" spellcheck="false">
           </label>
 
-          <p class="direct-sidebar-note faint small">Somente conversas enviadas ou recebidas por você.</p>
           <div class="contact-list" id="contact-list" aria-live="polite"></div>
         </aside>
 
         <section class="direct-thread" aria-label="Conversa selecionada">
           <header class="chat-head direct-thread-head">
-            <button type="button" class="direct-back" id="chat-back" aria-label="Voltar para a lista de conversas">‹</button>
+            <button type="button" class="direct-back" id="chat-back" aria-label="Voltar para conversas">‹</button>
             <div class="direct-peer-avatar" id="chat-peer-avatar" aria-hidden="true" hidden></div>
             <div class="direct-peer-meta">
               <strong id="chat-peer-label">Nenhuma conversa</strong>
@@ -444,21 +385,32 @@
               </span>
             </div>
             <div class="chat-head-actions direct-head-actions">
+              <button type="button" class="btn btn-small btn-ghost" id="select-messages" aria-pressed="false" disabled>Selecionar</button>
               <button type="button" class="btn btn-small btn-ghost" id="refresh-chat" disabled>Atualizar</button>
               <button type="button" class="btn btn-small btn-ghost" id="delete-chat" disabled>Apagar</button>
             </div>
           </header>
+
+          <div class="chat-selection-bar" id="chat-selection" hidden>
+            <span class="chat-selection-count" id="chat-selection-count">Nenhuma mensagem selecionada</span>
+            <div class="chat-selection-actions">
+              <button type="button" class="btn btn-small" id="chat-delete-me" disabled>Apagar para mim</button>
+              <button type="button" class="btn btn-small btn-danger" id="chat-delete-all" disabled>Apagar para todos</button>
+              <button type="button" class="btn btn-small btn-ghost" id="chat-selection-cancel">Cancelar</button>
+            </div>
+          </div>
 
           <div class="chat-messages direct-messages" id="chat-messages" aria-live="polite">
             <p class="empty-state-inline">Abra uma conversa para começar.</p>
           </div>
 
           <form class="chat-form direct-composer" id="chat-form" autocomplete="off">
+            <div class="media-queue chat-media-queue" id="chat-media-queue" hidden></div>
             <div class="chat-compose direct-compose">
-              <input id="chat-image" type="file" accept="image/jpeg,image/png" disabled hidden>
-              <label class="direct-tool" for="chat-image" title="Enviar imagem">
-                <span aria-hidden="true">📷</span>
-                <span class="sr-only">Enviar imagem</span>
+              <input id="chat-image" type="file" accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,audio/mpeg,audio/ogg,audio/wav,audio/mp4,audio/webm,audio/flac,application/pdf,application/zip" multiple disabled hidden>
+              <label class="direct-tool" for="chat-image" title="Enviar foto, vídeo ou arquivo">
+                <span aria-hidden="true">📎</span>
+                <span class="sr-only">Enviar foto, vídeo ou arquivo</span>
               </label>
               <button type="button" class="direct-tool" id="chat-audio" disabled title="Gravar áudio">
                 <span aria-hidden="true">🎙️</span>
@@ -469,7 +421,20 @@
               <button type="submit" class="btn btn-primary direct-send" id="chat-send" disabled>Enviar</button>
             </div>
             <div class="chat-tools direct-tools">
-              <span class="faint small chat-media-hint" id="chat-media-hint">Imagem até 500px · áudio até 15s.</span>
+              <label class="chat-ttl-field" for="chat-ttl">
+                <span>Autodestruição</span>
+                <select class="input" id="chat-ttl" disabled>
+                  <option value="0" selected>Desligada</option>
+                  <option value="10">10 segundos</option>
+                  <option value="60">1 minuto</option>
+                  <option value="3600">1 hora</option>
+                  <option value="86400">24 horas</option>
+                  <option value="604800">7 dias</option>
+                </select>
+              </label>
+              <span class="faint small chat-media-hint" id="chat-media-hint">Fotos, vídeos e áudios · vários arquivos.</span>
+              <button type="button" class="btn btn-small" id="chat-media-send" hidden>Enviar mídia</button>
+              <button type="button" class="btn btn-small btn-ghost" id="chat-media-clear" hidden>Limpar</button>
             </div>
           </form>
         </section>
@@ -481,7 +446,7 @@
         <button type="button" class="btn btn-small btn-ghost" id="post-back">‹ Voltar</button>
         <div>
           <h1 id="post-detail-title">Publicação</h1>
-          <p class="faint small mb-0">Curtidas, comentários e reposts deste bloco.</p>
+          <p class="faint small mb-0">Detalhes da publicação.</p>
         </div>
       </div>
       <div class="post-detail" id="post-detail" aria-live="polite"></div>
@@ -490,34 +455,27 @@
     <section class="demo-view" id="view-about" aria-labelledby="about-title" hidden>
       <div class="demo-head">
         <div>
-          <h1 id="about-title">Sobre este demo</h1>
-          <p class="muted">Uma aplicação pequena, construída somente com a biblioteca oficial.</p>
+          <h1 id="about-title">Sobre o Onpostt</h1>
+          <p class="muted">Rede social descentralizada e segura.</p>
         </div>
       </div>
 
       <div class="grid grid-2">
         <div class="card">
-          <h2 class="h3">O que está acontecendo</h2>
+          <h2 class="h3">Recursos</h2>
           <ul class="about-list">
-            <li><strong>Identidade:</strong> par secp256k1 gerado no navegador.</li>
-            <li><strong>Feed:</strong> blocos <code>post</code> assinados, reposts com atribuição e abas Global/Seguindo.</li>
-            <li><strong>Tópicos:</strong> metadados opcionais no <code>post</code>, filtráveis e ranqueados por <code>GET /api/trending</code>. Tópicos são criados pelo primeiro post que os usa.</li>
-            <li><strong>Perfis:</strong> blocos <code>profile</code>; o relay retorna o mais recente por pubkey.</li>
-            <li><strong>Curtidas/reposts:</strong> blocos <code>like</code> e <code>repost</code> com toggle por autor e alvo. Os comentários mantêm as reações 👍/👎.</li>
-            <li><strong>Comentários/respostas:</strong> blocos <code>comment</code> com <code>parent</code> opcional para responder.</li>
-            <li><strong>Notificações:</strong> blocos <code>notification</code> apontam para a interação assinada e para o bloco do destinatário.</li>
-            <li><strong>Leitura:</strong> blocos <code>notification_read</code> e <code>message_read</code> registram, pela pubkey, o que já foi lido.</li>
-            <li><strong>Conversas:</strong> página dedicada em <a href="/messages.html">messages.html</a>, com <code>message</code> via WebSocket, ECDH efêmero + AES-256-GCM, imagem redimensionada e áudio de até 15s no envelope cifrado.</li>
+            <li><strong>Identidade local:</strong> Chaves geradas direto no seu navegador.</li>
+            <li><strong>Feed global e seguidores:</strong> Publicações assinadas e descentralizadas.</li>
+            <li><strong>Tópicos:</strong> Organização por tags e conteúdos em alta.</li>
+            <li><strong>Mensagens privadas:</strong> Conversas criptografadas de ponta a ponta.</li>
           </ul>
         </div>
         <div class="card">
-          <h2 class="h3">Limites conscientes</h2>
+          <h2 class="h3">Segurança e Dados</h2>
           <ul class="about-list">
-            <li>Metadados de conversa (quem, quando) são visíveis ao relay.</li>
-            <li>Não há descoberta global: os contatos vêm dos perfis dos relays configurados.</li>
-            <li>Os relays padrão ficam em <code>js/relay.js</code>; você também pode adicionar ou remover relays pelo botão <em>Gerenciar relays</em>. A lista fica salva neste navegador e as consultas são mescladas entre os relays conectados.</li>
-            <li>A chave fica em <code>sessionStorage</code> e a sessão persistente usa uma chave AES não exportável no IndexedDB, com validade de 30 dias.</li>
-            <li>O cofre exportado é cifrado com PBKDF2-SHA-256 e AES-256-GCM; a senha não é armazenada.</li>
+            <li>Suas chaves e senhas nunca são enviadas a servidores centrais.</li>
+            <li>Gerenciamento flexível de relays independentes.</li>
+            <li>Exportação de cofre criptografado seguro.</li>
           </ul>
           <div class="form-actions mt-2">
             <button type="button" class="btn btn-small" id="about-identity">Ver chave e cofre</button>
@@ -526,12 +484,6 @@
           </div>
         </div>
       </div>
-
-      <div class="callout mt-3">
-        <strong>Privacidade por design:</strong> a chave privada nunca entra no
-        corpo de um bloco nem em um filtro. A biblioteca a usa apenas para
-        assinar e para derivar segredos localmente.
-      </div>
     </section>
   </main>
 
@@ -539,29 +491,23 @@
     <form method="dialog" class="key-dialog-body">
       <h2 id="key-title">Chave e cofre</h2>
       <p class="muted small">
-        Copie a chave apenas se souber o que está fazendo. Qualquer script na
-        página pode lê-la. Para transportar a identidade, prefira o cofre
-        cifrado.
+        Guarde suas chaves com segurança. Para transportar sua conta, utilize o cofre cifrado.
       </p>
       <label class="field">
-        <span>Pubkey</span>
+        <span>Chave pública</span>
         <input class="input mono" id="key-public" readonly>
       </label>
       <label class="field">
-        <span>Private key</span>
+        <span>Chave privada</span>
         <textarea class="textarea mono" id="key-private" readonly rows="2"></textarea>
       </label>
       <label class="field">
         <span>Senha para exportar o cofre</span>
         <input class="input" id="export-password" type="password" minlength="10" maxlength="256" autocomplete="new-password" placeholder="Mínimo de 10 caracteres">
       </label>
-      <p class="faint small">
-        A senha não é armazenada. O arquivo baixado contém a chave privada
-        cifrada com AES-256-GCM e PBKDF2-SHA-256.
-      </p>
       <div class="form-actions">
         <button type="button" class="btn btn-small" id="copy-private">Copiar chave</button>
-        <button type="button" class="btn btn-small btn-ghost" id="export-identity">Exportar cofre cifrado</button>
+        <button type="button" class="btn btn-small btn-ghost" id="export-identity">Exportar cofre</button>
         <button type="button" class="btn btn-small btn-danger" id="logout-identity">Sair</button>
         <span class="spacer"></span>
         <button type="submit" class="btn btn-small">Fechar</button>
@@ -574,6 +520,7 @@
   <script src="js/relay.js" defer></script>
   <script src="js/relays-ui.js" defer></script>
   <script src="js/onpostt.min.js" defer></script>
+  <script src="js/media.js" defer></script>
   <script src="js/auth.js" defer></script>
   <script src="js/image-modal.js" defer></script>
   <script src="js/signature-inspector.js" defer></script>

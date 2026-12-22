@@ -21,7 +21,8 @@
   'use strict';
 
   var DEFAULT_RELAYS = [
-    'https://relay2.onpostt.com',
+    'https://relay1.onpostt.com',
+    'http://localhost:3000'
   ];
 
   var STORAGE_KEY = 'onpostt.demo.relays';
@@ -40,7 +41,7 @@
   // Sem esse roteamento o relay recebe referências para blocos inexistentes.
   var ROUTED_MODES = ['like', 'reaction', 'comment', 'repost', 'delete', 'notification'];
   // Reposts são blocos próprios e também podem receber curtidas/comentários.
-  var TARGET_MODES = ['post', 'repost', 'comment', 'follow'];
+  var TARGET_MODES = ['post', 'repost', 'comment', 'follow', 'message'];
 
   function trimUrl(value) {
     return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
@@ -482,8 +483,8 @@
 
   /**
    * Retorna somente os relays que possuem o bloco alvo.
-   * Testa `post`, `repost`, `comment` e `follow` porque uma interação pode
-   * apontar para qualquer um desses tipos.
+   * Testa `post`, `repost`, `comment`, `follow` e `message` porque uma
+   * interação ou tombstone pode apontar para qualquer um desses tipos.
    */
   async function hostsWithBlock(id, timeoutMs) {
     if (!id) return [];
@@ -556,6 +557,12 @@
       }
 
       if (!found.length) {
+        // Exclusão é idempotente e pequena: se a sondagem falhar (relay lento)
+        // ou o alvo já tiver sido apagado em outro relay, tenta todos os hosts
+        // em vez de deixar o tombstone preso em um único nó.
+        if (mode === 'delete') {
+          return saveBlockTo(activeHosts.length ? activeHosts : hosts, block);
+        }
         throw new Error(
           'O bloco original não está disponível nos relays conectados. A interação não foi enviada.'
         );

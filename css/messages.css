@@ -476,6 +476,16 @@
   width: min(100%, 300px);
 }
 
+/* Precisa vencer a especificidade de ".message.mine" no modo conversas. */
+.messages-body .direct-messages .message.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(181, 140, 255, 0.38);
+  background: rgba(181, 140, 255, 0.2);
+}
+
+/* Seleção múltipla, contagem de autodestruição e campo de TTL ficam no
+   css/style.css, compartilhado com o chat do index.html. */
+
 /* -------------------------------------------------------------------------- */
 /* Composer                                                                   */
 /* -------------------------------------------------------------------------- */

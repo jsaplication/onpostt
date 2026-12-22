@@ -14,7 +14,6 @@
   var MAX_PROFILE_LOOKUPS = 50;
   var MAX_SOCIAL = 1000;
   var MAX_PROFILES = 500;
-  var MAX_IMAGE_DIMENSION = 500;
   var COMMENT_LIKE = '👍';
   var COMMENT_DISLIKE = '👎';
   var COMMENT_REACTIONS = [COMMENT_LIKE, COMMENT_DISLIKE];
@@ -173,28 +172,67 @@
     return '/?view=feed&topic=' + encodeURIComponent(topic);
   }
 
-  function normalizeImage(image) {
-    if (!image || typeof image !== 'object') return null;
-    var mime = image.mime;
-    var data = image.data;
-    var supported =
-      (mime === 'image/jpeg' || mime === 'image/png') &&
-      typeof data === 'string' &&
-      data.length > 0 &&
-      data.length <= 128 * 1024 &&
-      Number.isInteger(image.width) &&
-      Number.isInteger(image.height) &&
-      image.width > 0 &&
-      image.height > 0 &&
-      image.width <= MAX_IMAGE_DIMENSION &&
-      image.height <= MAX_IMAGE_DIMENSION;
-    if (!supported) return null;
-    return {
-      mime: mime,
-      data: data,
-      width: image.width,
-      height: image.height,
-    };
+  function mediaApi() {
+    return window.onposttMedia || null;
+  }
+
+  function isMediaRef(value) {
+    var api = mediaApi();
+    return Boolean(api && api.isRef(value));
+  }
+
+  function mediaRefsOf(content) {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return [];
+    if (!Array.isArray(content.media)) return [];
+    // O relay limita a 10, mas um bloco vindo de outro relay pode não ter
+    // passado pela mesma validação.
+    return content.media.filter(isMediaRef).slice(0, 10);
+  }
+
+  function firstImageRef(content) {
+    var refs = mediaRefsOf(content);
+    for (var i = 0; i < refs.length; i += 1) {
+      if (refs[i].kind === 'image') return refs[i];
+    }
+    return null;
+  }
+
+  function fillAvatar(avatar, name, pubkey, image) {
+    if (!avatar) return;
+    clear(avatar);
+    avatar.classList.remove('has-photo');
+
+    var ref = isMediaRef(image) ? image : null;
+    if (!ref) {
+      avatar.textContent = initials(name, pubkey);
+      return;
+    }
+
+    var img = document.createElement('img');
+    img.alt = name ? 'Foto de ' + name : 'Foto do perfil';
+    img.width = ref.width || 0;
+    img.height = ref.height || 0;
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    avatar.appendChild(img);
+
+    var api = mediaApi();
+    if (!api) {
+      img.remove();
+      avatar.textContent = initials(name, pubkey);
+      return;
+    }
+
+    api.attachImage(img, ref)
+      .then(function () {
+        avatar.classList.add('has-photo');
+      })
+      .catch(function () {
+        img.remove();
+        avatar.classList.remove('has-photo');
+        avatar.textContent = initials(name, pubkey);
+      });
   }
 
   function profileData(profile) {
@@ -205,7 +243,7 @@
     return {
       name: typeof content.name === 'string' ? content.name : '',
       bio: typeof content.bio === 'string' ? content.bio : '',
-      image: normalizeImage(content.image),
+      image: firstImageRef(content),
     };
   }
 
@@ -220,21 +258,7 @@
 
   function avatarNode(name, pubkey, image, className) {
     var avatar = el('div', 'avatar' + (className ? ' ' + className : ''));
-    var photo = normalizeImage(image);
-    if (!photo) {
-      avatar.textContent = initials(name, pubkey);
-      return avatar;
-    }
-
-    var img = document.createElement('img');
-    img.src = 'data:' + photo.mime + ';base64,' + photo.data;
-    img.alt = name ? 'Foto de ' + name : 'Foto do perfil';
-    img.width = photo.width;
-    img.height = photo.height;
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    img.referrerPolicy = 'no-referrer';
-    avatar.appendChild(img);
+    fillAvatar(avatar, name, pubkey, image);
     return avatar;
   }
 
@@ -329,21 +353,7 @@
   function setAvatar(name, pubkey, image) {
     var avatar = byId('profile-avatar');
     if (!avatar) return;
-    clear(avatar);
-    var photo = normalizeImage(image);
-    if (!photo) {
-      avatar.textContent = initials(name, pubkey);
-      return;
-    }
-
-    var img = document.createElement('img');
-    img.src = 'data:' + photo.mime + ';base64,' + photo.data;
-    img.alt = name ? 'Foto de ' + name : 'Foto do perfil';
-    img.width = photo.width;
-    img.height = photo.height;
-    img.decoding = 'async';
-    img.referrerPolicy = 'no-referrer';
-    avatar.appendChild(img);
+    fillAvatar(avatar, name, pubkey, image);
   }
 
   async function publish(partial) {
@@ -470,30 +480,15 @@
     var text = typeof content.text === 'string' ? content.text : '';
     if (text) article.appendChild(el('p', 'profile-post-content', text));
 
-    if (content.image && typeof content.image === 'object') {
-      var image = normalizeImage(content.image);
-      if (!image) {
-        article.appendChild(el('p', 'profile-post-content muted', '[imagem indisponível]'));
-        return;
-      }
-
+    var refs = mediaRefsOf(content);
+    if (refs.length) {
       var figure = el('figure', 'profile-post-media');
-      var img = document.createElement('img');
-      img.src = 'data:' + image.mime + ';base64,' + image.data;
-      img.alt = text || 'Imagem publicada';
-      img.width = image.width;
-      img.height = image.height;
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      img.referrerPolicy = 'no-referrer';
-      img.dataset.imageModal = 'true';
-      img.tabIndex = 0;
-      img.setAttribute('role', 'button');
-      img.setAttribute(
-        'aria-label',
-        text ? 'Ampliar imagem: ' + text : 'Ampliar imagem'
-      );
-      figure.appendChild(img);
+      var api = mediaApi();
+      if (api) {
+        api.renderGallery(figure, refs, { alt: text, text: text });
+      } else {
+        figure.appendChild(el('p', 'profile-post-content muted', 'Mídia indisponível neste relay'));
+      }
       article.appendChild(figure);
       return;
     }
@@ -932,12 +927,10 @@
       if (!post || !post.id) return;
       var content = post.content;
       if (!content || typeof content !== 'object' || Array.isArray(content)) return;
-      var image = normalizeImage(content.image);
-      if (!image) return;
-      photos.push({
-        post: post,
-        image: image,
-        text: typeof content.text === 'string' ? content.text : '',
+      var text = typeof content.text === 'string' ? content.text : '';
+      mediaRefsOf(content).forEach(function (ref) {
+        if (ref.kind !== 'image') return;
+        photos.push({ post: post, image: ref, text: text });
       });
     });
 
@@ -972,10 +965,9 @@
     photos.forEach(function (photo) {
       var figure = el('figure', 'profile-photo');
       var img = document.createElement('img');
-      img.src = 'data:' + photo.image.mime + ';base64,' + photo.image.data;
       img.alt = photo.text || 'Imagem publicada';
-      img.width = photo.image.width;
-      img.height = photo.image.height;
+      if (photo.image.width) img.width = photo.image.width;
+      if (photo.image.height) img.height = photo.image.height;
       img.loading = 'lazy';
       img.decoding = 'async';
       img.referrerPolicy = 'no-referrer';
@@ -987,6 +979,19 @@
         photo.text ? 'Ampliar imagem: ' + photo.text : 'Ampliar imagem'
       );
       figure.appendChild(img);
+
+      var api = mediaApi();
+      if (api) {
+        api.attachImage(img, photo.image).catch(function (error) {
+          img.remove();
+          figure.appendChild(
+            api.placeholder(error && error.message ? error.message : 'Mídia indisponível neste relay')
+          );
+        });
+      } else {
+        img.remove();
+        figure.appendChild(el('p', 'faint small mb-0', 'Mídia indisponível neste relay'));
+      }
 
       var when = formatRelative(photo.post.created_at);
       if (when) {
@@ -1831,6 +1836,34 @@
     ]);
 
     state.profile = results[0][0] || null;
+
+    if (
+      !state.profile &&
+      state.identity &&
+      canWrite() &&
+      state.identity.username &&
+      target === state.identity.publicKey.toLowerCase()
+    ) {
+      // `onpostt.list` devolve lista vazia tanto para "sem perfil" quanto
+      // para relay indisponível. Antes de publicar um perfil vazio (o que
+      // apagaria bio/foto existentes), confirma que a consulta realmente
+      // chegou a algum relay.
+      var unreachable = false;
+      var stopWatch = window.onpostt.on('error', function (event) {
+        if (event && event.type === 'http') unreachable = true;
+      });
+      try {
+        var confirmation = await window.onpostt.list({
+          mode: 'profile',
+          app: APP,
+          pubkey: target,
+          limit: 1,
+        });
+        if (!unreachable) state.profile = confirmation[0] || null;
+      } finally {
+        if (typeof stopWatch === 'function') stopWatch();
+      }
+    }
 
     if (
       !state.profile &&

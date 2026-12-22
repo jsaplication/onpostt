@@ -66,12 +66,17 @@
   var MAX_INBOX = 1000;
   var MAX_MESSAGE_READS = 1000;
   var MESSAGE_READ_BATCH = 500;
-  var MAX_CHAT_IMAGE_DIMENSION = 500;
-  var MAX_CHAT_IMAGE_BYTES = 64 * 1024;
-  var MAX_CHAT_AUDIO_BASE64 = 180000;
-  var MAX_CHAT_AUDIO_BYTES = 135000;
-  var CHAT_AUDIO_LIMIT_MS = 15000;
+  var MAX_CHAT_IMAGE_DIMENSION = 1600;
+  var MAX_CHAT_IMAGE_BYTES = 4 * 1024 * 1024;
+  var MAX_CHAT_AUDIO_BYTES = 16 * 1024 * 1024;
+  var CHAT_AUDIO_LIMIT_MS = 60000;
   var HIDDEN_CHATS_PREFIX = 'onpostt.demo.hidden.';
+  var HIDDEN_MESSAGES_PREFIX = 'onpostt.demo.hiddenMessages.';
+  var PENDING_DELETES_PREFIX = 'onpostt.demo.pendingDeletes.';
+  var READ_AT_PREFIX = 'onpostt.demo.readAt.';
+  var MAX_HIDDEN_MESSAGES = 5000;
+  var MAX_READ_TIMES = 5000;
+  var CHAT_TTL_PRESETS = [0, 10, 60, 3600, 86400, 604800];
   var COMMENT_LIKE = '👍';
   var COMMENT_DISLIKE = '👎';
   var COMMENT_REACTIONS = [COMMENT_LIKE, COMMENT_DISLIKE];
@@ -129,14 +134,23 @@
     hiddenChats: new Map(),
     messageRead: new Set(),
     peerReads: new Map(),
+    peerReadAt: new Map(),
+    readAt: new Map(),
+    hiddenMessages: new Set(),
+    pendingDeletes: new Set(),
+    flushingDeletes: false,
+    chatTtl: 0,
+    selectionMode: false,
+    selectedMessages: new Set(),
     chatMediaBusy: false,
     audioRecording: null,
     profileDirty: false,
     profileLookups: new Set(),
     refreshing: false,
     refreshQueued: false,
-    pendingImage: null,
-    imageBusy: false,
+    composeMedia: [],
+    composeMediaBusy: false,
+    chatMediaQueue: [],
     profilePhoto: null,
     pendingProfileImage: null,
     profileImageBusy: false,
@@ -172,6 +186,20 @@
   var MAX_IMAGE_DIMENSION = 500;
   var MAX_PROFILE_IMAGE_DIMENSION = 150;
 
+  // Limites alinhados com os padrões do relay. O servidor é a autoridade
+  // final; estes valores evitam enviar algo que será rejeitado.
+  var MEDIA_LIMITS = {
+    image: 10 * 1024 * 1024,
+    video: 50 * 1024 * 1024,
+    audio: 16 * 1024 * 1024,
+    file: 32 * 1024 * 1024,
+  };
+  var MAX_MEDIA_FILES = 10;
+  var MAX_VIDEO_DURATION = 600;
+  var MAX_AUDIO_DURATION = 60;
+  var MAX_IMAGE_UPLOAD_DIMENSION = 2048;
+  var MAX_PARALLEL_UPLOADS = 3;
+
   var refreshTimer = null;
   var notificationRefreshTimer = null;
   var composePreviewTimer = null;
@@ -180,6 +208,9 @@
   var commentSurfacePending = new Set();
   var chatRenderTimer = null;
   var chatReconnectTimer = null;
+  var chatTtlTimer = null;
+  var chatVisibilityObserver = null;
+  var pendingDeleteRetryAt = 0;
   var presenceBeaconTimer = null;
   var presenceBeaconSweepTimer = null;
   var linkPreviewCache = new Map();
@@ -225,69 +256,93 @@
     return String(pubkey || '?').replace(/^0x/, '').slice(0, 2).toUpperCase();
   }
 
-  function normalizeImage(image) {
-    if (!image || typeof image !== 'object') return null;
-    var mime = image.mime;
-    var data = image.data;
-    var supported =
-      (mime === 'image/jpeg' || mime === 'image/png') &&
-      typeof data === 'string' &&
-      data.length > 0 &&
-      data.length <= 128 * 1024 &&
-      Number.isInteger(image.width) &&
-      Number.isInteger(image.height) &&
-      image.width > 0 &&
-      image.height > 0 &&
-      image.width <= MAX_IMAGE_DIMENSION &&
-      image.height <= MAX_IMAGE_DIMENSION;
-    if (!supported) return null;
-    return {
-      mime: mime,
-      data: data,
-      width: image.width,
-      height: image.height,
-    };
+  function mediaApi() {
+    return window.onposttMedia || null;
   }
 
-  function normalizeAudio(audio) {
-    if (!audio || typeof audio !== 'object') return null;
-    var mime = typeof audio.mime === 'string' ? audio.mime.split(';')[0].toLowerCase() : '';
-    var data = audio.data;
-    var duration = Number(audio.duration);
-    var supportedMime = ['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav'].includes(
-      mime
-    );
-    var validData =
-      typeof data === 'string' &&
-      data.length > 0 &&
-      data.length <= MAX_CHAT_AUDIO_BASE64 &&
-      /^[A-Za-z0-9+/=]+$/.test(data);
-    if (!supportedMime || !validData || !Number.isFinite(duration) || duration <= 0 || duration > 16) {
-      return null;
+  function isMediaRef(value) {
+    var api = mediaApi();
+    return Boolean(api && api.isRef(value));
+  }
+
+  function mediaRefsOf(content) {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return [];
+    if (!Array.isArray(content.media)) return [];
+    // Conteúdo de conversa privada é cifrado e não passa pela validação do
+    // relay; limita a quantidade para um par malicioso não montar DOM demais.
+    return content.media.filter(isMediaRef).slice(0, MAX_MEDIA_FILES);
+  }
+
+  function firstImageRef(content) {
+    var refs = mediaRefsOf(content);
+    for (var i = 0; i < refs.length; i += 1) {
+      if (refs[i].kind === 'image') return refs[i];
     }
-    return {
-      mime: mime,
-      data: data,
-      duration: Math.round(duration * 10) / 10,
-    };
+    return null;
+  }
+
+  function mediaKindFromMime(mime) {
+    if (window.onpostt && typeof window.onpostt.mediaKindForMime === 'function') {
+      return window.onpostt.mediaKindForMime(mime);
+    }
+    var value = typeof mime === 'string' ? mime.split(';')[0].toLowerCase() : '';
+    if (value.indexOf('image/') === 0) return 'image';
+    if (value.indexOf('video/') === 0) return 'video';
+    if (value.indexOf('audio/') === 0) return 'audio';
+    return 'file';
+  }
+
+  function mediaLimitFor(kind) {
+    return MEDIA_LIMITS[kind] || MEDIA_LIMITS.file;
+  }
+
+  function fillAvatarContent(box, name, pubkey, image) {
+    if (!box) return;
+    clear(box);
+    box.classList.remove('has-photo');
+
+    var ref = isMediaRef(image) ? image : null;
+    var preview =
+      image && typeof image.previewUrl === 'string' && image.previewUrl ? image.previewUrl : '';
+
+    if (!ref && !preview) {
+      box.textContent = initials(name, pubkey);
+      return;
+    }
+
+    var img = document.createElement('img');
+    img.alt = name ? 'Foto de ' + name : 'Foto do perfil';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    if (ref && ref.width) img.width = ref.width;
+    if (ref && ref.height) img.height = ref.height;
+
+    function fail() {
+      img.remove();
+      box.classList.remove('has-photo');
+      box.textContent = initials(name, pubkey);
+    }
+
+    box.classList.add('has-photo');
+    box.appendChild(img);
+
+    if (preview) {
+      img.src = preview;
+      return;
+    }
+
+    var api = mediaApi();
+    if (!api) {
+      fail();
+      return;
+    }
+    api.attachImage(img, ref).catch(fail);
   }
 
   function avatarNode(name, pubkey, image, className) {
     var avatar = el('div', 'avatar' + (className ? ' ' + className : ''));
-    var photo = normalizeImage(image);
-    if (photo) {
-      var img = document.createElement('img');
-      img.src = 'data:' + photo.mime + ';base64,' + photo.data;
-      img.alt = name ? 'Foto de ' + name : 'Foto do perfil';
-      img.width = photo.width;
-      img.height = photo.height;
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      img.referrerPolicy = 'no-referrer';
-      avatar.appendChild(img);
-    } else {
-      avatar.textContent = initials(name, pubkey);
-    }
+    fillAvatarContent(avatar, name, pubkey, image);
     return avatar;
   }
 
@@ -728,13 +783,15 @@
       try {
         var parsed = JSON.parse(trimmed);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          var image = normalizeImage(parsed.image);
-          var audio = normalizeAudio(parsed.audio);
-          if (image || audio || typeof parsed.text === 'string') {
+          var body = typeof parsed.text === 'string' ? parsed.text : '';
+          var media = mediaRefsOf(parsed);
+          if (media.length || typeof parsed.text === 'string' || typeof parsed.ttl === 'number') {
+            var ttl = Number(parsed.ttl);
             return {
-              text: typeof parsed.text === 'string' ? parsed.text : '',
-              image: image,
-              audio: audio,
+              text: body,
+              media: media,
+              // O TTL viaja cifrado dentro do envelope: o relay nunca o vê.
+              ttl: CHAT_TTL_PRESETS.indexOf(ttl) > 0 ? ttl : 0,
             };
           }
         }
@@ -743,7 +800,7 @@
       }
     }
 
-    return { text: text, image: null, audio: null };
+    return { text: text, media: [], ttl: 0 };
   }
 
   function toast(message, isError) {
@@ -848,6 +905,225 @@
     return true;
   }
 
+  /* ---------------------------------------------------------------------- */
+  /* Mensagens ocultas / autodestrutivas                                    */
+  /* ---------------------------------------------------------------------- */
+
+  function hiddenMessagesKey() {
+    return state.identity ? HIDDEN_MESSAGES_PREFIX + state.identity.publicKey : null;
+  }
+
+  function normalizeMessageId(value) {
+    return typeof value === 'string'
+      ? value.replace(/_rcp$/i, '').toLowerCase()
+      : '';
+  }
+
+  function loadHiddenMessages() {
+    state.hiddenMessages = new Set();
+    var key = hiddenMessagesKey();
+    if (!key) return;
+
+    try {
+      var parsed = JSON.parse(window.localStorage.getItem(key) || '[]');
+      if (!Array.isArray(parsed)) return;
+      parsed.forEach(function (id) {
+        var normalized = normalizeMessageId(id);
+        if (normalized) state.hiddenMessages.add(normalized);
+      });
+    } catch (error) {
+      /* localStorage indisponível: ocultação vale só nesta sessão */
+    }
+  }
+
+  function saveHiddenMessages() {
+    var key = hiddenMessagesKey();
+    if (!key) return;
+
+    try {
+      window.localStorage.setItem(key, JSON.stringify(Array.from(state.hiddenMessages)));
+    } catch (error) {
+      /* sem persistência local */
+    }
+  }
+
+  function isMessageHidden(id) {
+    var normalized = normalizeMessageId(id);
+    return Boolean(normalized && state.hiddenMessages.has(normalized));
+  }
+
+  function hideMessages(ids) {
+    var changed = false;
+    (ids || []).forEach(function (id) {
+      var normalized = normalizeMessageId(id);
+      if (!normalized || state.hiddenMessages.has(normalized)) return;
+      state.hiddenMessages.add(normalized);
+      changed = true;
+    });
+    if (!changed) return false;
+
+    while (state.hiddenMessages.size > MAX_HIDDEN_MESSAGES) {
+      var oldest = state.hiddenMessages.values().next().value;
+      if (!oldest) break;
+      state.hiddenMessages.delete(oldest);
+    }
+    saveHiddenMessages();
+    return true;
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Instante de leitura local (base do prazo de autodestruição)             */
+  /* ---------------------------------------------------------------------- */
+
+  function readTimesKey() {
+    return state.identity ? READ_AT_PREFIX + state.identity.publicKey : null;
+  }
+
+  function loadReadTimes() {
+    state.readAt = new Map();
+    var key = readTimesKey();
+    if (!key) return;
+
+    try {
+      var parsed = JSON.parse(window.localStorage.getItem(key) || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      Object.keys(parsed).forEach(function (id) {
+        var normalized = normalizeMessageId(id);
+        var at = Number(parsed[id]) || 0;
+        if (normalized && at > 0) state.readAt.set(normalized, at);
+      });
+      trimReadTimes();
+    } catch (error) {
+      /* localStorage indisponível: o prazo vale só nesta sessão */
+    }
+  }
+
+  function trimReadTimes() {
+    while (state.readAt.size > MAX_READ_TIMES) {
+      var oldest = state.readAt.keys().next().value;
+      if (!oldest) break;
+      state.readAt.delete(oldest);
+    }
+  }
+
+  function saveReadTimes() {
+    var key = readTimesKey();
+    if (!key) return;
+    try {
+      var data = {};
+      state.readAt.forEach(function (at, id) {
+        data[id] = at;
+      });
+      window.localStorage.setItem(key, JSON.stringify(data));
+    } catch (error) {
+      /* sem persistência local */
+    }
+  }
+
+  function rememberLocalRead(id, at) {
+    var normalized = normalizeMessageId(id);
+    var moment = Number(at) || 0;
+    if (!normalized || moment <= 0) return false;
+    if (Number(state.readAt.get(normalized)) >= moment) return false;
+    state.readAt.set(normalized, moment);
+    trimReadTimes();
+    return true;
+  }
+
+  function forgetLocalReads(ids) {
+    var changed = false;
+    (ids || []).forEach(function (id) {
+      var normalized = normalizeMessageId(id);
+      if (normalized && state.readAt.delete(normalized)) changed = true;
+    });
+    if (changed) saveReadTimes();
+    return changed;
+  }
+
+  function pendingDeletesKey() {
+    return state.identity ? PENDING_DELETES_PREFIX + state.identity.publicKey : null;
+  }
+
+  function loadPendingDeletes() {
+    state.pendingDeletes = new Set();
+    var key = pendingDeletesKey();
+    if (!key) return;
+
+    try {
+      var parsed = JSON.parse(window.localStorage.getItem(key) || '[]');
+      if (!Array.isArray(parsed)) return;
+      parsed.forEach(function (id) {
+        var normalized = normalizeMessageId(id);
+        if (normalized) state.pendingDeletes.add(normalized);
+      });
+    } catch (error) {
+      /* localStorage indisponível */
+    }
+  }
+
+  function savePendingDeletes() {
+    var key = pendingDeletesKey();
+    if (!key) return;
+    try {
+      window.localStorage.setItem(key, JSON.stringify(Array.from(state.pendingDeletes)));
+    } catch (error) {
+      /* sem persistência local */
+    }
+  }
+
+  function queuePendingDelete(id) {
+    var normalized = normalizeMessageId(id);
+    if (!normalized) return;
+    if (state.pendingDeletes.has(normalized)) return;
+    state.pendingDeletes.add(normalized);
+    savePendingDeletes();
+  }
+
+  function clearPendingDelete(id) {
+    var normalized = normalizeMessageId(id);
+    if (!normalized || !state.pendingDeletes.delete(normalized)) return;
+    savePendingDeletes();
+  }
+
+  /**
+   * Publica o tombstone de uma mensagem própria e mantém a intenção em
+   * localStorage até o relay confirmar. Exclusão é idempotente, então repetir
+   * depois de uma reconexão é seguro.
+   */
+  async function publishDeleteFor(id) {
+    var normalized = normalizeMessageId(id);
+    if (!normalized) return false;
+    queuePendingDelete(normalized);
+    try {
+      await publish({ mode: 'delete', query: [['block', normalized]] });
+      clearPendingDelete(normalized);
+      return true;
+    } catch (error) {
+      // Se outro dispositivo/relay já aplicou o tombstone, o alvo não existe
+      // mais: a intenção está cumprida e não deve ficar presa na fila.
+      if (error && /n[ãa]o encontrado|not found|j[áa] (foi )?exclu/i.test(error.message || '')) {
+        clearPendingDelete(normalized);
+        return true;
+      }
+      return false;
+    }
+  }
+
+  async function flushPendingDeletes() {
+    if (state.flushingDeletes || state.pendingDeletes.size === 0) return;
+    if (!state.identity || !onpostt.isConnected) return;
+    state.flushingDeletes = true;
+    var ids = Array.from(state.pendingDeletes).slice(0, 100);
+    try {
+      for (var i = 0; i < ids.length; i += 1) {
+        if (!onpostt.isConnected) break;
+        await publishDeleteFor(ids[i]);
+      }
+    } finally {
+      state.flushingDeletes = false;
+    }
+  }
+
   function profileHref(pubkey) {
     return '/perfil.html?pubkey=' + encodeURIComponent(pubkey);
   }
@@ -861,23 +1137,7 @@
   }
 
   function fillAvatarBox(box, name, pubkey, image) {
-    if (!box) return;
-    clear(box);
-    var photo = normalizeImage(image);
-    box.classList.toggle('has-photo', Boolean(photo));
-    if (photo) {
-      var img = document.createElement('img');
-      img.src = 'data:' + photo.mime + ';base64,' + photo.data;
-      img.alt = '';
-      img.width = photo.width;
-      img.height = photo.height;
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      img.referrerPolicy = 'no-referrer';
-      box.appendChild(img);
-    } else {
-      box.textContent = initials(name, pubkey);
-    }
+    fillAvatarContent(box, name, pubkey, image);
   }
 
   function closeProfileMenu() {
@@ -953,104 +1213,381 @@
   }
 
   /* ---------------------------------------------------------------------- */
-  /* Imagens                                                                */
+  /* Mídia (composição)                                                     */
   /* ---------------------------------------------------------------------- */
 
-  function prepareImage(file) {
-    return onpostt.prepareImage(file, {
-      maxDimension: MAX_IMAGE_DIMENSION,
-      maxBytes: MAX_IMAGE_BYTES,
-      maxSourceBytes: MAX_IMAGE_SOURCE_BYTES,
-      mime: 'image/jpeg',
-    });
-  }
-
-  function prepareProfileImage(file) {
-    return onpostt.prepareImage(file, {
-      maxDimension: MAX_PROFILE_IMAGE_DIMENSION,
-      maxBytes: MAX_IMAGE_BYTES,
-      maxSourceBytes: MAX_IMAGE_SOURCE_BYTES,
-      mime: 'image/jpeg',
-    });
-  }
-
-  function renderImagePreview() {
-    var preview = byId('image-preview');
-    var image = byId('image-preview-img');
-    var meta = byId('image-meta');
-    if (!preview || !image || !meta) return;
-
-    if (!state.pendingImage) {
-      preview.hidden = true;
-      image.removeAttribute('src');
-      meta.textContent = '';
-      return;
+  function prepareMediaFor(file, options) {
+    var settings = options || {};
+    var kind = mediaKindFromMime(file && file.type);
+    if (settings.imageOnly && kind !== 'image') {
+      return Promise.reject(new Error('Escolha um arquivo de imagem.'));
+    }
+    if (!window.onpostt || typeof window.onpostt.prepareMedia !== 'function') {
+      return Promise.reject(new Error('Biblioteca de mídia desatualizada. Recarregue a página.'));
     }
 
-    image.src = 'data:' + state.pendingImage.mime + ';base64,' + state.pendingImage.data;
-    image.alt = 'Prévia da foto selecionada';
-    meta.textContent =
-      state.pendingImage.width +
-      ' × ' +
-      state.pendingImage.height +
-      ' · ' +
-      Math.max(1, Math.round(state.pendingImage.bytes / 1024)) +
-      ' KB';
-    preview.hidden = false;
+    var maxBytes = settings.maxBytes || mediaLimitFor(kind);
+    var imageBytes =
+      settings.maxImageBytes ||
+      (kind === 'image'
+        ? Math.min(maxBytes, Math.max(MAX_IMAGE_BYTES, 4 * 1024 * 1024))
+        : maxBytes);
+
+    return window.onpostt
+      .prepareMedia(file, {
+        maxBytes: maxBytes,
+        maxImageBytes: imageBytes,
+        maxImageDimension: settings.imageDimension || MAX_IMAGE_UPLOAD_DIMENSION,
+        maxSourceBytes: settings.maxSourceBytes || 64 * 1024 * 1024,
+      })
+      .then(function (prepared) {
+        if (!prepared || !prepared.size) throw new Error('Não foi possível ler o arquivo.');
+        if (prepared.size > maxBytes) {
+          throw new Error('O arquivo é grande demais para este relay.');
+        }
+        if (kind === 'video') {
+          if (!prepared.width || !prepared.height) {
+            throw new Error('Não foi possível ler as dimensões do vídeo.');
+          }
+          if (prepared.duration && prepared.duration > MAX_VIDEO_DURATION) {
+            throw new Error('O vídeo excede ' + Math.round(MAX_VIDEO_DURATION / 60) + ' minutos.');
+          }
+        }
+        if (kind === 'audio' && prepared.duration && prepared.duration > MAX_AUDIO_DURATION) {
+          throw new Error(
+            'O áudio excede ' +
+              (MAX_AUDIO_DURATION < 120
+                ? MAX_AUDIO_DURATION + ' segundos'
+                : Math.round(MAX_AUDIO_DURATION / 60) + ' minutos') +
+              '.'
+          );
+        }
+        return prepared;
+      });
   }
 
-  function clearPendingImage() {
-    state.pendingImage = null;
-    renderImagePreview();
-    var input = byId('post-image');
+  function mediaEntryUid() {
+    return 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+
+  /**
+   * Executa uploads com concorrência limitada, preservando a ordem dos
+   * resultados. Cada falha é devolvida em vez de interromper os demais envios:
+   * um arquivo inválido não deve impedir o upload dos outros.
+   */
+  async function runMediaUploads(entries, worker, onProgress) {
+    var list = Array.isArray(entries) ? entries : [];
+    var results = new Array(list.length);
+    var next = 0;
+    var done = 0;
+
+    async function run() {
+      while (next < list.length) {
+        var index = next;
+        next += 1;
+        try {
+          results[index] = { ok: true, value: await worker(list[index], index) };
+        } catch (error) {
+          results[index] = { ok: false, error: error };
+        }
+        done += 1;
+        if (typeof onProgress === 'function') onProgress(done, list.length);
+      }
+    }
+
+    var workers = [];
+    var count = Math.min(MAX_PARALLEL_UPLOADS, list.length);
+    for (var i = 0; i < count; i += 1) workers.push(run());
+    await Promise.all(workers);
+    return results;
+  }
+
+  function createMediaEntry(file) {
+    return {
+      uid: mediaEntryUid(),
+      file: file,
+      prepared: null,
+      previewUrl: '',
+      status: 'preparing',
+      progress: 0,
+      ref: null,
+      error: '',
+      upload: null,
+    };
+  }
+
+  function releaseMediaEntry(entry) {
+    if (!entry) return;
+    if (entry.upload) {
+      try {
+        entry.upload.abort();
+      } catch (error) {
+        /* ignore */
+      }
+      entry.upload = null;
+    }
+    if (entry.previewUrl) {
+      try {
+        URL.revokeObjectURL(entry.previewUrl);
+      } catch (error) {
+        /* ignore */
+      }
+      entry.previewUrl = '';
+    }
+  }
+
+  function mediaStatusText(entry) {
+    if (!entry) return '';
+    if (entry.status === 'preparing') return 'Preparando…';
+    if (entry.status === 'encrypting') return 'Cifrando…';
+    if (entry.status === 'uploading') return 'Enviando ' + Math.round(entry.progress || 0) + '%';
+    if (entry.status === 'error') return entry.error || 'Falha ao preparar o arquivo.';
+    if (entry.ref) return 'Pronto para enviar';
+    if (!entry.prepared) return '';
+    var info = mediaApi() ? mediaApi().formatBytes(entry.prepared.size) : '';
+    if (entry.prepared.width && entry.prepared.height) {
+      info = entry.prepared.width + ' × ' + entry.prepared.height + (info ? ' · ' + info : '');
+    } else if (entry.prepared.duration) {
+      info = Math.round(entry.prepared.duration * 10) / 10 + 's' + (info ? ' · ' + info : '');
+    }
+    return info;
+  }
+
+  function renderMediaQueue(container, entries, options) {
+    if (!container) return;
+    var settings = options || {};
+    var list = Array.isArray(entries) ? entries : [];
+    clear(container);
+    container.hidden = list.length === 0;
+    if (!list.length) return;
+
+    list.forEach(function (entry) {
+      var prepared = entry.prepared;
+      var kind = prepared ? prepared.kind : mediaKindFromMime(entry.file && entry.file.type);
+      var item = el(
+        'div',
+        'media-queue-item media-kind-' + kind + ' is-' + (entry.status || 'ready')
+      );
+      item.dataset.uid = entry.uid;
+
+      var preview = el('div', 'media-queue-preview');
+      if (entry.previewUrl && kind === 'image') {
+        var img = document.createElement('img');
+        img.src = entry.previewUrl;
+        img.alt = 'Prévia ' + (prepared.originalName || 'da mídia');
+        img.loading = 'lazy';
+        preview.appendChild(img);
+      } else if (entry.previewUrl && kind === 'video') {
+        var video = document.createElement('video');
+        video.src = entry.previewUrl;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'metadata';
+        video.setAttribute('aria-hidden', 'true');
+        preview.appendChild(video);
+        preview.appendChild(el('span', 'media-kind-badge', '▶'));
+      } else {
+        var icon = kind === 'audio' ? '♪' : kind === 'file' ? '📄' : '⏳';
+        preview.appendChild(el('span', 'media-kind-icon', icon));
+      }
+      item.appendChild(preview);
+
+      var info = el('div', 'media-queue-info');
+      var name = prepared && prepared.originalName ? prepared.originalName : entry.file ? entry.file.name : 'Arquivo';
+      info.appendChild(el('span', 'media-queue-name', name));
+      info.appendChild(el('span', 'media-queue-status', mediaStatusText(entry)));
+
+      if (entry.status === 'uploading' || entry.status === 'encrypting') {
+        var progress = el('div', 'media-progress');
+        var bar = el('span', 'media-progress-bar');
+        bar.style.width = Math.max(2, Math.min(100, entry.progress || 2)) + '%';
+        progress.appendChild(bar);
+        info.appendChild(progress);
+      }
+      item.appendChild(info);
+
+      if (entry.status === 'error') {
+        var retry = el('button', 'btn btn-small btn-ghost media-queue-retry', 'Tentar novamente');
+        retry.type = 'button';
+        retry.addEventListener('click', function (event) {
+          event.preventDefault();
+          if (typeof settings.onRetry === 'function') settings.onRetry(entry);
+        });
+        item.appendChild(retry);
+      }
+
+      if (typeof settings.onRemove === 'function') {
+        var remove = el('button', 'media-queue-remove', '×');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', 'Remover ' + name);
+        remove.addEventListener('click', function (event) {
+          event.preventDefault();
+          settings.onRemove(entry);
+        });
+        item.appendChild(remove);
+      }
+
+      container.appendChild(item);
+    });
+  }
+
+  var mediaQueueRenderTimer = null;
+
+  function scheduleMediaQueueRender() {
+    if (mediaQueueRenderTimer) return;
+    mediaQueueRenderTimer = setTimeout(function () {
+      mediaQueueRenderTimer = null;
+      renderComposeMedia();
+      renderChatMediaQueue();
+    }, 100);
+  }
+
+  /* ---------------------------- composição ------------------------------ */
+
+  function renderComposeMedia() {
+    renderMediaQueue(byId('compose-media-list'), state.composeMedia, {
+      onRemove: removeComposeMediaEntry,
+      onRetry: retryComposeMediaEntry,
+    });
+  }
+
+  async function prepareComposeMediaEntry(entry) {
+    if (!entry || !entry.file) return;
+    entry.status = 'preparing';
+    entry.error = '';
+    scheduleMediaQueueRender();
+    try {
+      var prepared = await prepareMediaFor(entry.file, {
+        imageDimension: MAX_IMAGE_UPLOAD_DIMENSION,
+      });
+      entry.prepared = prepared;
+      if (entry.previewUrl) {
+        try {
+          URL.revokeObjectURL(entry.previewUrl);
+        } catch (error) {
+          /* ignore */
+        }
+      }
+      entry.previewUrl = URL.createObjectURL(prepared.blob || prepared.file || entry.file);
+      entry.status = 'ready';
+    } catch (error) {
+      entry.status = 'error';
+      entry.error = error.message;
+    }
+    scheduleMediaQueueRender();
+  }
+
+  function addComposeMedia(files) {
+    var list = Array.prototype.slice.call(files || []).filter(function (file) {
+      return file && file.size > 0;
+    });
+    if (!list.length) return;
+
+    var room = MAX_MEDIA_FILES - state.composeMedia.length;
+    if (room <= 0) {
+      toast('Você já selecionou ' + MAX_MEDIA_FILES + ' arquivos.', true);
+      return;
+    }
+    if (list.length > room) {
+      toast('Apenas ' + room + ' arquivo(s) foram adicionados (limite de ' + MAX_MEDIA_FILES + ').', true);
+    }
+
+    list.slice(0, room).forEach(function (file) {
+      var entry = createMediaEntry(file);
+      state.composeMedia.push(entry);
+      prepareComposeMediaEntry(entry);
+    });
+    renderComposeMedia();
+  }
+
+  function removeComposeMediaEntry(entry) {
+    var index = state.composeMedia.indexOf(entry);
+    if (index === -1) return;
+    state.composeMedia.splice(index, 1);
+    releaseMediaEntry(entry);
+    renderComposeMedia();
+  }
+
+  function retryComposeMediaEntry(entry) {
+    if (!entry) return;
+    if (!entry.prepared) {
+      prepareComposeMediaEntry(entry);
+      return;
+    }
+    entry.status = 'ready';
+    entry.error = '';
+    renderComposeMedia();
+  }
+
+  function clearComposeMedia() {
+    state.composeMedia.forEach(releaseMediaEntry);
+    state.composeMedia = [];
+    renderComposeMedia();
+    var input = byId('post-media');
     if (input) input.value = '';
   }
 
-  async function handleImageSelection(file) {
-    if (state.imageBusy) return;
-    state.imageBusy = true;
-    var hint = byId('image-hint');
-    var previousHint = hint ? hint.textContent : '';
-    if (hint) hint.textContent = 'Preparando imagem…';
-
-    try {
-      state.pendingImage = await prepareImage(file);
-      renderImagePreview();
-      toast('Foto pronta: até 500px e pronta para o protocolo.');
-    } catch (error) {
-      clearPendingImage();
-      reportError(error.message);
-    } finally {
-      state.imageBusy = false;
-      if (hint) {
-        hint.textContent = previousHint || 'JPEG ou PNG, redimensionada para até 500px.';
-      }
-      var input = byId('post-image');
-      if (input) input.value = '';
+  function uploadComposeEntry(entry) {
+    if (!entry || !entry.prepared) {
+      return Promise.reject(new Error('Arquivo ainda não está pronto.'));
     }
+    if (entry.ref) return Promise.resolve(entry.ref);
+
+    var prepared = entry.prepared;
+    entry.status = 'uploading';
+    entry.progress = 0;
+    entry.error = '';
+    scheduleMediaQueueRender();
+
+    entry.upload = mediaApi().upload({
+      blob: prepared.blob || prepared.file || entry.file,
+      kind: prepared.kind,
+      mime: prepared.mime,
+      name: prepared.originalName || (entry.file && entry.file.name) || '',
+      encrypted: false,
+      privateKey: state.identity.privateKey,
+      onProgress: function (loaded, total) {
+        entry.progress = total ? Math.min(100, (loaded / total) * 100) : 0;
+        scheduleMediaQueueRender();
+      },
+    });
+
+    return entry.upload.promise
+      .then(function (media) {
+        entry.ref = mediaApi().reference(media, {
+          mime: prepared.mime,
+          width: prepared.width,
+          height: prepared.height,
+          duration: prepared.duration,
+        });
+        entry.status = 'ready';
+        entry.progress = 100;
+        entry.upload = null;
+        scheduleMediaQueueRender();
+        return entry.ref;
+      })
+      .catch(function (error) {
+        entry.upload = null;
+        entry.status = 'error';
+        entry.error = error.message || 'Falha ao enviar a mídia.';
+        scheduleMediaQueueRender();
+        throw error;
+      });
   }
+
+  /* ------------------------------ perfil -------------------------------- */
 
   function renderProfilePhoto() {
     var preview = byId('profile-photo-preview');
     var remove = byId('remove-profile-image');
     if (!preview) return;
 
-    clear(preview);
-    var photo = normalizeImage(state.profilePhoto);
-    if (photo) {
-      var img = document.createElement('img');
-      img.src = 'data:' + photo.mime + ';base64,' + photo.data;
-      img.alt = 'Foto do perfil';
-      img.width = photo.width;
-      img.height = photo.height;
-      img.referrerPolicy = 'no-referrer';
-      preview.appendChild(img);
-    } else {
-      var name = byId('profile-name');
-      preview.textContent = initials(name ? name.value : '', state.identity.publicKey);
-    }
+    var nameInput = byId('profile-name');
+    var pending = state.pendingProfileImage;
+    var image = pending && pending.previewUrl ? pending : state.profilePhoto;
+    fillAvatarContent(preview, nameInput ? nameInput.value : '', state.identity.publicKey, image);
 
-    if (remove) remove.hidden = !photo;
+    if (remove) remove.hidden = !(pending || state.profilePhoto);
   }
 
   async function handleProfileImageSelection(file) {
@@ -1061,18 +1598,31 @@
     if (hint) hint.textContent = 'Preparando foto do perfil…';
 
     try {
-      state.pendingProfileImage = await prepareProfileImage(file);
-      state.profilePhoto = state.pendingProfileImage;
+      var prepared = await prepareMediaFor(file, {
+        imageOnly: true,
+        imageDimension: MAX_PROFILE_IMAGE_DIMENSION,
+        maxImageBytes: Math.min(mediaLimitFor('image'), 1024 * 1024),
+        maxBytes: mediaLimitFor('image'),
+      });
+      if (state.pendingProfileImage && state.pendingProfileImage.previewUrl) {
+        try {
+          URL.revokeObjectURL(state.pendingProfileImage.previewUrl);
+        } catch (error) {
+          /* ignore */
+        }
+      }
+      prepared.previewUrl = URL.createObjectURL(prepared.blob || prepared.file || file);
+      state.pendingProfileImage = prepared;
       state.profileImageRemoved = false;
       state.profileDirty = true;
       renderProfilePhoto();
-      toast('Foto do perfil pronta: até 150px.');
+      toast('Foto do perfil pronta.');
     } catch (error) {
       reportError(error.message);
     } finally {
       state.profileImageBusy = false;
       if (hint) {
-        hint.textContent = previousHint || 'JPEG ou PNG, redimensionada no navegador para até 150px.';
+        hint.textContent = previousHint || 'JPEG, PNG, WebP ou GIF (até 10 MB).';
       }
       var input = byId('profile-image');
       if (input) input.value = '';
@@ -1080,6 +1630,13 @@
   }
 
   function removeProfileImage() {
+    if (state.pendingProfileImage && state.pendingProfileImage.previewUrl) {
+      try {
+        URL.revokeObjectURL(state.pendingProfileImage.previewUrl);
+      } catch (error) {
+        /* ignore */
+      }
+    }
     state.profilePhoto = null;
     state.pendingProfileImage = null;
     state.profileImageRemoved = true;
@@ -1200,7 +1757,7 @@
     return {
       name: typeof content.name === 'string' ? content.name : '',
       bio: typeof content.bio === 'string' ? content.bio : '',
-      image: normalizeImage(content.image),
+      image: firstImageRef(content),
     };
   }
 
@@ -1818,31 +2375,16 @@
     var text = typeof content.text === 'string' ? content.text : '';
     if (text) appendPostText(article, text);
 
-    if (content.image && typeof content.image === 'object') {
-      var image = normalizeImage(content.image);
-      if (!image) {
-        article.appendChild(el('p', 'post-content muted', '[imagem indisponível]'));
-        return;
-      }
-
+    var refs = mediaRefsOf(content);
+    if (refs.length) {
       var figure = el('figure', 'post-media');
-      var img = document.createElement('img');
-      img.src = 'data:' + image.mime + ';base64,' + image.data;
-      img.alt = text || 'Imagem publicada';
-      img.width = image.width;
-      img.height = image.height;
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      img.referrerPolicy = 'no-referrer';
-      img.dataset.imageModal = 'true';
-      img.tabIndex = 0;
-      img.setAttribute('role', 'button');
-      img.setAttribute(
-        'aria-label',
-        text ? 'Ampliar imagem: ' + text : 'Ampliar imagem'
-      );
-      figure.appendChild(img);
       article.appendChild(figure);
+      var api = mediaApi();
+      if (api) {
+        api.renderGallery(figure, refs, { alt: text, text: text });
+      } else {
+        figure.appendChild(el('p', 'post-content muted', 'Mídia indisponível neste relay'));
+      }
       return;
     }
 
@@ -1925,6 +2467,7 @@
     likeButton.type = 'button';
     likeButton.dataset.action = 'like';
     likeButton.dataset.block = social.id;
+    likeButton.setAttribute('aria-pressed', liked ? 'true' : 'false');
     actions.appendChild(likeButton);
 
     // O botão de repost continua apontando para o post original. Em um card de
@@ -2175,6 +2718,26 @@
     return box;
   }
 
+  /**
+   * Atualiza apenas os botões de curtir de um bloco, sem recriar o feed.
+   * Um re-render completo limpava a lista e forçava imagens/vídeos a serem
+   * recarregados, causando o "flash" visual ao curtir.
+   */
+  function updateLikeSurface(blockId) {
+    if (!blockId) return;
+    var liked = state.likedByMe.has(blockId);
+    var count = state.likes.get(blockId) || 0;
+    var label = (liked ? '♥ ' : '♡ ') + 'Curtir' + (count ? ' (' + count + ')' : '');
+
+    document.querySelectorAll('[data-action="like"]').forEach(function (button) {
+      if (button.dataset.block !== blockId) return;
+      button.classList.toggle('liked', liked);
+      button.dataset.label = label;
+      button.textContent = label;
+      button.setAttribute('aria-pressed', liked ? 'true' : 'false');
+    });
+  }
+
   async function handleLike(button, blockId) {
     setBusy(button, true);
     try {
@@ -2184,16 +2747,24 @@
         app: APP,
       });
 
+      var added = false;
       if (output.result.action === 'removed') {
         state.likes.set(blockId, Math.max(0, (state.likes.get(blockId) || 1) - 1));
         state.likedByMe.delete(blockId);
       } else {
         state.likes.set(blockId, (state.likes.get(blockId) || 0) + 1);
         state.likedByMe.add(blockId);
-        await notifyInteraction(blockId, output.block, 'like');
+        added = true;
       }
 
-      renderPostSurfaces();
+      // Atualiza o botão imediatamente; a notificação é best-effort e não pode
+      // atrasar o feedback nem disparar recarga do feed.
+      updateLikeSurface(blockId);
+      if (added) {
+        notifyInteraction(blockId, output.block, 'like').catch(function () {
+          /* notificação é opcional e já registra aviso no console */
+        });
+      }
     } catch (error) {
       reportError(error.message);
     } finally {
@@ -2340,7 +2911,9 @@
       state.reactionPending.delete(likeKey);
       state.reactionPending.delete(dislikeKey);
       button.disabled = false;
-      renderPostSurfaces();
+      // Atualiza só a thread de comentários; o post e suas imagens continuam
+      // intactos, sem o re-render completo do feed.
+      updateCommentSurface(blockId, true);
     }
   }
 
@@ -2781,6 +3354,13 @@
       state.identity.username || 'anon-' + state.identity.publicKey.slice(2, 6);
     if (name) name.value = data.name || fallback;
     if (bio) bio.value = data.bio || '';
+    if (state.pendingProfileImage && state.pendingProfileImage.previewUrl) {
+      try {
+        URL.revokeObjectURL(state.pendingProfileImage.previewUrl);
+      } catch (error) {
+        /* ignore */
+      }
+    }
     state.profilePhoto = data.image;
     state.pendingProfileImage = null;
     state.profileImageRemoved = false;
@@ -2793,8 +3373,20 @@
     }
 
     var me = state.identity.publicKey;
-    var existing = await onpostt.list({ mode: 'profile', pubkey: me, app: APP, limit: 1 });
+    var unreachable = false;
+    var stopWatch = onpostt.on('error', function (event) {
+      if (event && event.type === 'http') unreachable = true;
+    });
+    var existing;
+    try {
+      existing = await onpostt.list({ mode: 'profile', pubkey: me, app: APP, limit: 1 });
+    } finally {
+      if (typeof stopWatch === 'function') stopWatch();
+    }
     if (existing && existing.length) return;
+    // Relays fora do ar também devolvem lista vazia. Nesse caso não publique
+    // um perfil vazio por cima de um perfil que já existe.
+    if (unreachable) return;
 
     var output = await publish({
       mode: 'profile',
@@ -2827,23 +3419,36 @@
     }
 
     var content = { name: name, bio: bio };
-    var image = state.pendingProfileImage;
-    if (!image && !state.profileImageRemoved) {
-      image = profileData(state.profiles.get(state.identity.publicKey)).image;
-    }
-    if (image) {
-      content.image = {
-        mime: image.mime,
-        data: image.data,
-        width: image.width,
-        height: image.height,
-      };
-    }
+    var pending = state.pendingProfileImage;
+    var existing = !state.profileImageRemoved ? state.profilePhoto : null;
 
     var button = byId('save-profile');
+    var hint = byId('profile-image-hint');
+    var previousHint = hint ? hint.textContent : '';
     setBusy(button, true);
 
     try {
+      var imageRef = isMediaRef(existing) ? existing : null;
+      if (pending) {
+        if (hint) hint.textContent = 'Enviando foto do perfil…';
+        var upload = mediaApi().upload({
+          blob: pending.blob || pending.file,
+          kind: 'image',
+          mime: pending.mime,
+          name: pending.originalName || '',
+          encrypted: false,
+          privateKey: state.identity.privateKey,
+        });
+        var media = await upload.promise;
+        imageRef = mediaApi().reference(media, {
+          mime: pending.mime,
+          width: pending.width,
+          height: pending.height,
+        });
+      }
+
+      if (imageRef) content.media = [imageRef];
+
       var output = await publish({
         mode: 'profile',
         query: [],
@@ -2854,10 +3459,17 @@
         state.profiles.set(output.block.pubkey, output.block);
         updateIdentityUi();
       }
+      if (pending && pending.previewUrl) {
+        try {
+          URL.revokeObjectURL(pending.previewUrl);
+        } catch (error) {
+          /* ignore */
+        }
+      }
       state.profileDirty = false;
       state.pendingProfileImage = null;
       state.profileImageRemoved = false;
-      state.profilePhoto = image || null;
+      state.profilePhoto = imageRef;
       await refreshProfiles();
       renderProfiles();
       renderFeed();
@@ -2865,6 +3477,7 @@
     } catch (error) {
       reportError(error.message);
     } finally {
+      if (hint) hint.textContent = previousHint || 'JPEG, PNG, WebP ou GIF (até 10 MB).';
       setBusy(button, false);
     }
   }
@@ -2946,7 +3559,7 @@
     if (typeof block.content === 'string') return block.content.trim();
     if (block.content && typeof block.content === 'object') {
       if (typeof block.content.text === 'string') return block.content.text.trim();
-      if (block.content.image) return 'publicação com foto';
+      if (mediaRefsOf(block.content).length) return 'publicação com mídia';
     }
     return '';
   }
@@ -3302,25 +3915,41 @@
   function inboxMessagesFor(peer) {
     if (!peer) return [];
     var messages = state.inbox.get(peer);
-    if (messages) return Array.from(messages.values());
+    if (messages) {
+      return Array.from(messages.values()).filter(function (block) {
+        return !isMessageHidden(logicalId(block));
+      });
+    }
 
     var found = null;
     state.inbox.forEach(function (candidate, pubkey) {
       if (!found && sameKey(pubkey, peer)) found = candidate;
     });
-    return found ? Array.from(found.values()) : [];
+    return found
+      ? Array.from(found.values()).filter(function (block) {
+          return !isMessageHidden(logicalId(block));
+        })
+      : [];
   }
 
   function outboxMessagesFor(peer) {
     if (!peer) return [];
     var messages = state.outbox.get(peer);
-    if (messages) return Array.from(messages.values());
+    if (messages) {
+      return Array.from(messages.values()).filter(function (block) {
+        return !isMessageHidden(logicalId(block));
+      });
+    }
 
     var found = null;
     state.outbox.forEach(function (candidate, pubkey) {
       if (!found && sameKey(pubkey, peer)) found = candidate;
     });
-    return found ? Array.from(found.values()) : [];
+    return found
+      ? Array.from(found.values()).filter(function (block) {
+          return !isMessageHidden(logicalId(block));
+        })
+      : [];
   }
 
   function conversationMessagesFor(peer) {
@@ -3348,6 +3977,24 @@
     return Boolean(set && set.has(normalized));
   }
 
+  function peerReadTime(peer, messageId) {
+    var key = typeof peer === 'string' ? peer.toLowerCase() : '';
+    var normalized = typeof messageId === 'string' ? messageId.toLowerCase() : '';
+    if (!key || !normalized) return 0;
+    var times = state.peerReadAt.get(key);
+    return times ? Number(times.get(normalized)) || 0 : 0;
+  }
+
+  function rememberPeerReadTime(peer, messageId, at) {
+    var key = typeof peer === 'string' ? peer.toLowerCase() : '';
+    var normalized = typeof messageId === 'string' ? messageId.toLowerCase() : '';
+    if (!key || !normalized || !(at > 0)) return;
+    if (!state.peerReadAt.has(key)) state.peerReadAt.set(key, new Map());
+    var times = state.peerReadAt.get(key);
+    if ((Number(times.get(normalized)) || 0) >= at) return;
+    times.set(normalized, at);
+  }
+
   function mergePeerReads(peer, receipts) {
     if (!peer || !Array.isArray(receipts) || receipts.length === 0) return false;
 
@@ -3362,10 +4009,13 @@
       var content = contentObject(receipt);
       var ids = content && content.read;
       if (!Array.isArray(ids)) return;
+      var at = Number(receipt.created_at) || 0;
 
       ids.forEach(function (id) {
         var normalized = typeof id === 'string' ? id.toLowerCase() : '';
-        if (!normalized || set.has(normalized)) return;
+        if (!normalized) return;
+        if (at > 0) rememberPeerReadTime(peer, normalized, at);
+        if (set.has(normalized)) return;
         set.add(normalized);
         changed = true;
       });
@@ -3863,7 +4513,10 @@
     var image = byId('chat-image');
     var audio = byId('chat-audio');
     var audioLabel = byId('chat-audio-label');
+    var mediaSend = byId('chat-media-send');
+    var mediaClear = byId('chat-media-clear');
     var hasPeer = Boolean(state.peer);
+    var hasQueuedMedia = state.chatMediaQueue.length > 0;
 
     if (label) label.textContent = hasPeer ? peerLabel(state.peer) : 'Nenhuma conversa';
     if (key) key.textContent = hasPeer ? state.peer : 'Escolha um contato ao lado';
@@ -3895,9 +4548,24 @@
     if (layout && !hasPeer) layout.classList.remove('thread-open');
 
     if (input) input.disabled = !hasPeer;
-    if (send) send.disabled = !hasPeer;
+    if (send) send.disabled = !hasPeer || state.chatMediaBusy;
     if (refresh) refresh.disabled = !hasPeer;
-    if (remove) remove.disabled = !hasPeer || state.chatMediaBusy;
+    if (remove) remove.disabled = !hasPeer || state.chatMediaBusy || hasQueuedMedia;
+    var select = byId('select-messages');
+    if (select) select.disabled = !hasPeer;
+    var ttl = byId('chat-ttl');
+    if (ttl) {
+      ttl.disabled = !hasPeer;
+      ttl.value = String(state.chatTtl);
+    }
+    if (mediaSend) {
+      mediaSend.hidden = !hasQueuedMedia;
+      mediaSend.disabled = !hasPeer || state.chatMediaBusy;
+    }
+    if (mediaClear) {
+      mediaClear.hidden = !hasQueuedMedia;
+      mediaClear.disabled = state.chatMediaBusy;
+    }
     if (image) {
       image.disabled = !hasPeer || state.chatMediaBusy || Boolean(state.audioRecording);
     }
@@ -3970,9 +4638,17 @@
       var preview = '';
 
       if (cached && cached.payload) {
-        preview =
-          cached.payload.text ||
-          (cached.payload.image ? '📷 Imagem' : cached.payload.audio ? '🎙️ Áudio' : '');
+        var cachedMedia = cached.payload.media || [];
+        var mediaPreview = cachedMedia.length
+          ? cachedMedia[0].kind === 'image'
+            ? '📷 Imagem'
+            : cachedMedia[0].kind === 'video'
+              ? '🎬 Vídeo'
+              : cachedMedia[0].kind === 'audio'
+                ? '🎙️ Áudio'
+                : '📄 Arquivo'
+          : '';
+        preview = cached.payload.text || mediaPreview;
       }
       if (!preview) {
         preview = last
@@ -4179,7 +4855,7 @@
       if (!from || !to) return;
 
       var id = logicalId(block);
-      if (!id) return;
+      if (!id || isMessageHidden(id)) return;
 
       if (sameKey(from, me) && !sameKey(to, me)) {
         if (!outbox.has(to)) outbox.set(to, new Map());
@@ -4197,16 +4873,27 @@
     state.outbox = outbox;
 
     var read = new Set(state.messageRead);
+    var readAt = new Map(state.readAt);
+    var readAtChanged = false;
     results[1].forEach(function (receipt) {
       if (!receipt || receipt.mode !== 'message_read' || receipt.app !== APP) return;
       var content = contentObject(receipt);
       var ids = content && content.read;
       if (!Array.isArray(ids)) return;
+      var at = Number(receipt.created_at) || 0;
       ids.forEach(function (id) {
-        if (typeof id === 'string' && id) read.add(id.toLowerCase());
+        if (typeof id !== 'string' || !id) return;
+        var normalized = id.toLowerCase();
+        read.add(normalized);
+        if (at > 0 && !(Number(readAt.get(normalized)) >= at)) {
+          readAt.set(normalized, at);
+          readAtChanged = true;
+        }
       });
     });
     state.messageRead = read;
+    state.readAt = readAt;
+    if (readAtChanged) saveReadTimes();
 
     var hiddenChanged = false;
     state.hiddenChats.forEach(function (entry, peer) {
@@ -4263,7 +4950,9 @@
 
     pending.forEach(function (id) {
       state.messageRead.add(id);
+      rememberLocalRead(id, Math.floor(Date.now() / 1000));
     });
+    saveReadTimes();
     renderContacts();
 
     try {
@@ -4271,7 +4960,9 @@
     } catch (error) {
       pending.forEach(function (id) {
         state.messageRead.delete(id);
+        state.readAt.delete(id);
       });
+      saveReadTimes();
       renderContacts();
       reportError(error.message);
     }
@@ -4279,9 +4970,16 @@
 
   function markConversationRead(peer) {
     if (!peer) return;
-    var ids = unreadMessagesFor(peer).map(function (block) {
-      return logicalId(block);
-    });
+    var ids = unreadMessagesFor(peer)
+      .filter(function (block) {
+        var cached = state.chat.get(logicalId(block));
+        // Sem payload carregado ainda não é possível saber se a mensagem tem
+        // TTL; o ingest/observer marca depois de descriptografar.
+        return Boolean(cached) && messageTtlOf(cached) === 0;
+      })
+      .map(function (block) {
+        return logicalId(block);
+      });
     if (ids.length) markMessagesRead(ids);
   }
 
@@ -4305,7 +5003,7 @@
     if (!from || !to) return;
 
     var id = logicalId(block);
-    if (!id) return;
+    if (!id || isMessageHidden(id)) return;
 
     if (sameKey(from, me)) {
       if (sameKey(to, me)) return;
@@ -4326,15 +5024,12 @@
     state.inbox.get(from).set(id, block);
     maybeUnhideChat(from, block);
     ensurePeerProfile(from);
-
-    if (state.view === 'chat' && sameKey(state.peer, from)) {
-      markMessagesRead([id]);
-    } else {
-      renderContacts();
-    }
+    renderContacts();
 
     // A assinatura global de mensagens já recebe tudo que entra ou sai da
-    // pubkey atual. Se a conversa estiver aberta, atualiza somente o chat.
+    // pubkey atual. Se a conversa estiver aberta, atualiza somente o chat;
+    // mensagens comuns são marcadas como lidas pelo ingest e mensagens com
+    // TTL aguardam o observer de visibilidade.
     ingestMessageForOpenChat(block).catch(function (error) {
       reportError(error.message);
     });
@@ -4344,7 +5039,10 @@
     onpostt.sub(
       { mode: 'message', app: APP, pubkey: state.identity.publicKey, limit: 20 },
       function (event) {
-        (event.blocks || []).forEach(handleMessageBlock);
+        (event.blocks || []).forEach(function (block) {
+          if (block && block.mode === 'delete') handleDeleteBlock(block);
+          else handleMessageBlock(block);
+        });
       }
     );
 
@@ -4357,14 +5055,19 @@
           var content = contentObject(receipt);
           var ids = content && content.read;
           if (!Array.isArray(ids)) return;
+          var at = Number(receipt.created_at) || 0;
           ids.forEach(function (id) {
             var normalized = typeof id === 'string' ? id.toLowerCase() : '';
-            if (!normalized || state.messageRead.has(normalized)) return;
-            state.messageRead.add(normalized);
-            changed = true;
+            if (!normalized) return;
+            if (!state.messageRead.has(normalized)) {
+              state.messageRead.add(normalized);
+              changed = true;
+            }
+            if (rememberLocalRead(normalized, at)) changed = true;
           });
         });
         if (changed) {
+          saveReadTimes();
           renderContacts();
           updateMessageBadge();
         }
@@ -4388,6 +5091,10 @@
   function renderChat() {
     var list = byId('chat-messages');
     if (!list) return;
+    if (chatVisibilityObserver) {
+      chatVisibilityObserver.disconnect();
+      chatVisibilityObserver = null;
+    }
     clear(list);
 
     if (!state.peer) {
@@ -4395,9 +5102,18 @@
       return;
     }
 
-    var messages = Array.from(state.chat.values()).sort(function (a, b) {
-      return (Number(a.block.created_at) || 0) - (Number(b.block.created_at) || 0);
-    });
+    var messages = Array.from(state.chat.values())
+      .filter(function (entry) {
+        // Uma mensagem cujo prazo local já venceu não deve piscar na tela
+        // enquanto a varredura assíncrona publica o tombstone e limpa o cache.
+        var ttl = messageTtlOf(entry);
+        if (!ttl) return true;
+        var readAt = messageReadMoment(entry, messageIsMine(entry));
+        return !readAt || readAt + ttl > Math.floor(Date.now() / 1000);
+      })
+      .sort(function (a, b) {
+        return (Number(a.block.created_at) || 0) - (Number(b.block.created_at) || 0);
+      });
 
     if (messages.length === 0) {
       list.appendChild(el('p', 'empty-state-inline', 'Nenhuma mensagem. Diga olá!'));
@@ -4406,10 +5122,13 @@
 
     var me = state.identity.publicKey;
     var lastDay = '';
+    var now = Math.floor(Date.now() / 1000);
 
     messages.forEach(function (entry, index) {
       var block = entry.block;
       var mine = sameKey(queryValue(block, 'from'), me);
+      var messageId = logicalId(block);
+      var selected = state.selectionMode && state.selectedMessages.has(messageId);
       var day = formatDayLabel(block.created_at);
 
       if (day && day !== lastDay) {
@@ -4429,36 +5148,36 @@
       if (!prev || prevMine !== mine) bubble.classList.add('group-start');
       if (!next || nextMine !== mine) bubble.classList.add('group-end');
       bubble.dataset.mine = mine ? 'true' : 'false';
+      bubble.dataset.messageId = messageId;
       bubble.title = formatTime(block.created_at);
+
+      if (state.selectionMode) {
+        bubble.classList.add('selectable');
+        bubble.classList.toggle('selected', selected);
+        bubble.setAttribute('role', 'button');
+        bubble.setAttribute('aria-pressed', selected ? 'true' : 'false');
+        bubble.tabIndex = 0;
+        bubble.appendChild(el('span', 'message-select-mark', selected ? '✓' : ''));
+      }
 
       if (entry.text === null) {
         bubble.appendChild(el('span', '', '[não foi possível descriptografar]'));
       } else {
         var payload = entry.payload || messagePayload(entry.text);
 
-        if (payload.image) {
-          var image = document.createElement('img');
-          image.className = 'message-image';
-          image.src = 'data:' + payload.image.mime + ';base64,' + payload.image.data;
-          image.alt = 'Imagem enviada na conversa';
-          image.width = payload.image.width;
-          image.height = payload.image.height;
-          image.loading = 'lazy';
-          image.decoding = 'async';
-          image.referrerPolicy = 'no-referrer';
-          bubble.appendChild(image);
-        }
-
-        if (payload.audio) {
-          var audio = document.createElement('audio');
-          audio.className = 'message-audio';
-          audio.controls = true;
-          audio.preload = 'metadata';
-          audio.src = 'data:' + payload.audio.mime + ';base64,' + payload.audio.data;
-          bubble.appendChild(audio);
-          bubble.appendChild(
-            el('span', 'message-duration', 'Áudio · ' + formatAudioDuration(payload.audio.duration))
-          );
+        if (payload.media && payload.media.length) {
+          var api = mediaApi();
+          var gallery = el('figure', 'message-media media-gallery');
+          if (api) {
+            api.renderGallery(gallery, payload.media, {
+              auth: true,
+              alt: payload.text || 'Mídia enviada na conversa',
+              text: payload.text || '',
+            });
+          } else {
+            gallery.appendChild(el('p', 'faint small mb-0', 'Mídia indisponível neste relay'));
+          }
+          bubble.appendChild(gallery);
         }
 
         if (payload.text) bubble.appendChild(el('span', 'message-text', payload.text));
@@ -4481,11 +5200,448 @@
         );
       }
 
+      var timerLabel = chatTimerLabel(entry, mine, now);
+      if (timerLabel) {
+        var timer = el('span', 'message-timer', ' · ' + timerLabel);
+        timer.dataset.id = messageId;
+        meta.appendChild(timer);
+      }
+
       bubble.appendChild(meta);
       list.appendChild(bubble);
     });
 
     list.scrollTop = list.scrollHeight;
+    observeChatVisibility(list);
+  }
+
+  function messageIsMine(entry) {
+    return Boolean(
+      entry &&
+        state.identity &&
+        sameKey(queryValue(entry.block, 'from'), state.identity.publicKey)
+    );
+  }
+
+  function messageTtlOf(entry) {
+    var ttl = entry && entry.payload ? Number(entry.payload.ttl) : 0;
+    return CHAT_TTL_PRESETS.indexOf(ttl) > 0 ? ttl : 0;
+  }
+
+  function messageReadMoment(entry, mine) {
+    if (!entry) return 0;
+    var id = logicalId(entry.block);
+    if (!id) return 0;
+    if (mine) return peerReadTime(state.peer, id);
+    return Number(state.readAt.get(id)) || 0;
+  }
+
+  function formatTtlRemaining(seconds) {
+    var value = Math.max(0, Math.ceil(Number(seconds) || 0));
+    if (value < 60) return value + 's';
+    if (value < 3600) return Math.ceil(value / 60) + ' min';
+    if (value < 86400) return Math.ceil(value / 3600) + ' h';
+    return Math.ceil(value / 86400) + ' d';
+  }
+
+  function chatTimerLabel(entry, mine, now) {
+    var ttl = messageTtlOf(entry);
+    if (!ttl) return '';
+    var readAt = messageReadMoment(entry, mine);
+    if (!readAt) return mine ? '⏳ aguardando leitura' : '⏳ autodestrutiva';
+    var remaining = readAt + ttl - now;
+    if (remaining <= 0) return '⏳ expirou';
+    return '⏳ ' + formatTtlRemaining(remaining);
+  }
+
+  function chatTimerNodeId(node) {
+    return normalizeMessageId(node && node.dataset ? node.dataset.id : '');
+  }
+
+  function refreshChatTimerFor(id) {
+    var normalized = normalizeMessageId(id);
+    if (!normalized) return;
+    var bubble = document.querySelector(
+      '#chat-messages .message[data-message-id="' + normalized + '"]'
+    );
+    if (!bubble) return;
+    var meta = bubble.querySelector('.message-meta');
+    var entry = state.chat.get(normalized);
+    if (!meta || !entry) return;
+
+    var existing = meta.querySelector('.message-timer');
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+
+    var label = chatTimerLabel(entry, messageIsMine(entry), Math.floor(Date.now() / 1000));
+    if (!label) return;
+    var timer = el('span', 'message-timer', ' · ' + label);
+    timer.dataset.id = normalized;
+    meta.appendChild(timer);
+  }
+
+  function updateChatTimers() {
+    if (!state.peer || !state.identity) return;
+    var now = Math.floor(Date.now() / 1000);
+    document.querySelectorAll('#chat-messages .message-timer').forEach(function (node) {
+      var id = chatTimerNodeId(node);
+      var entry = state.chat.get(id);
+      if (!entry) return;
+      var label = chatTimerLabel(entry, messageIsMine(entry), now);
+      if (label) node.textContent = ' · ' + label;
+      else if (node.parentNode) node.parentNode.removeChild(node);
+    });
+  }
+
+  function tickChatTtl() {
+    if (!state.peer) return;
+    updateChatTimers();
+    sweepExpiredMessages().catch(function () {
+      /* melhor esforço: a próxima checagem tenta de novo */
+    });
+    if (
+      state.pendingDeletes.size > 0 &&
+      onpostt.isConnected &&
+      Date.now() >= pendingDeleteRetryAt
+    ) {
+      pendingDeleteRetryAt = Date.now() + 30000;
+      flushPendingDeletes();
+    }
+  }
+
+  function ensureChatTtlTimer() {
+    if (chatTtlTimer) return;
+    chatTtlTimer = setInterval(tickChatTtl, 1000);
+  }
+
+  function stopChatTtlTimer() {
+    if (!chatTtlTimer) return;
+    clearInterval(chatTtlTimer);
+    chatTtlTimer = null;
+  }
+
+  function dropLocalMedia(refs) {
+    var api = mediaApi();
+    if (!api || typeof api.dropBlob !== 'function') return;
+    (refs || []).forEach(function (ref) {
+      if (ref && ref.id) api.dropBlob(ref.id);
+    });
+  }
+
+  function removeRelayMedia(refs) {
+    var api = mediaApi();
+    if (!api || typeof api.remove !== 'function') return;
+    (refs || []).forEach(function (ref) {
+      if (!ref || !ref.id) return;
+      api.remove(ref).catch(function () {
+        /* mídia órfã é removida pela limpeza do relay */
+      });
+    });
+  }
+
+  function purgeMessageLocally(id, persistHidden) {
+    var normalized = normalizeMessageId(id);
+    if (!normalized) return null;
+
+    var entry = state.chat.get(normalized);
+    var info = { id: normalized, mine: false, refs: [] };
+
+    if (entry) {
+      info.mine = messageIsMine(entry);
+      info.refs = entry.payload && Array.isArray(entry.payload.media) ? entry.payload.media : [];
+      dropLocalMedia(info.refs);
+      state.chat.delete(normalized);
+    }
+
+    state.chatPending.delete(normalized);
+    state.selectedMessages.delete(normalized);
+    forgetLocalReads([normalized]);
+
+    [state.inbox, state.outbox].forEach(function (maps) {
+      if (maps) maps.forEach(function (messages) {
+        messages.delete(normalized);
+      });
+    });
+
+    if (persistHidden) hideMessages([normalized]);
+    return info;
+  }
+
+  function mapContainingMessage(id) {
+    var found = false;
+    [state.inbox, state.outbox].forEach(function (maps) {
+      if (!maps || found) return;
+      maps.forEach(function (messages) {
+        if (messages.has(id)) found = true;
+      });
+    });
+    return found;
+  }
+
+  async function sweepExpiredMessages(options) {
+    if (!state.peer || !state.identity) return;
+    var opts = options || {};
+    var now = Math.floor(Date.now() / 1000);
+    var expired = [];
+
+    state.chat.forEach(function (entry, id) {
+      var ttl = messageTtlOf(entry);
+      if (!ttl) return;
+      var mine = messageIsMine(entry);
+      var readAt = messageReadMoment(entry, mine);
+      if (!readAt || readAt + ttl > now) return;
+      expired.push({ id: id, mine: mine });
+    });
+
+    if (!expired.length) return;
+
+    var own = [];
+    expired.forEach(function (item) {
+      var info = purgeMessageLocally(item.id, true);
+      if (item.mine) own.push({ id: item.id, refs: info ? info.refs : [] });
+    });
+
+    renderChat();
+    renderContacts();
+    updateMessageBadge();
+    updateSelectionToolbar();
+
+    if (!opts.silent) {
+      toast(
+        expired.length === 1
+          ? 'Mensagem autodestruída.'
+          : expired.length + ' mensagens autodestruídas.'
+      );
+    }
+
+    // O remetente publica o tombstone que remove a mensagem do relay para os
+    // dois lados. Se estiver offline, a intenção fica em localStorage e é
+    // retomada na reconexão.
+    for (var i = 0; i < own.length; i += 1) {
+      var published = await publishDeleteFor(own[i].id);
+      if (published) removeRelayMedia(own[i].refs);
+    }
+  }
+
+  function handleDeleteBlock(block) {
+    if (!block || block.mode !== 'delete') return;
+    var target = queryValue(block, 'block');
+    var id = normalizeMessageId(target);
+    if (!id) return;
+    if (!state.chat.has(id) && !mapContainingMessage(id)) return;
+
+    purgeMessageLocally(id, true);
+    renderChat();
+    renderContacts();
+    updateMessageBadge();
+    updateSelectionToolbar();
+  }
+
+  function selectedMessageIds() {
+    return Array.from(state.selectedMessages);
+  }
+
+  function updateSelectionToolbar() {
+    var bar = byId('chat-selection');
+    var selectButton = byId('select-messages');
+    var count = state.selectedMessages.size;
+    var hasPeer = Boolean(state.peer);
+
+    if (selectButton) {
+      selectButton.disabled = !hasPeer;
+      selectButton.setAttribute('aria-pressed', state.selectionMode ? 'true' : 'false');
+      selectButton.textContent = state.selectionMode ? 'Cancelar' : 'Selecionar';
+    }
+
+    if (bar) bar.hidden = !hasPeer || !state.selectionMode;
+
+    var label = byId('chat-selection-count');
+    if (label) {
+      label.textContent =
+        count === 0
+          ? 'Nenhuma mensagem selecionada'
+          : count === 1
+            ? '1 mensagem selecionada'
+            : count + ' mensagens selecionadas';
+    }
+
+    var deleteMe = byId('chat-delete-me');
+    if (deleteMe) deleteMe.disabled = count === 0;
+
+    var deleteAll = byId('chat-delete-all');
+    if (deleteAll) {
+      var allMine =
+        count > 0 &&
+        selectedMessageIds().every(function (id) {
+          return messageIsMine(state.chat.get(id));
+        });
+      deleteAll.disabled = !allMine;
+      deleteAll.title = allMine
+        ? 'Apagar as mensagens selecionadas do relay para os dois participantes.'
+        : 'Só é possível apagar para todos as mensagens que você enviou.';
+    }
+  }
+
+  function setSelectionMode(open) {
+    state.selectionMode = Boolean(open);
+    state.selectedMessages.clear();
+    renderChat();
+    updateSelectionToolbar();
+  }
+
+  function toggleMessageSelection(id) {
+    var normalized = normalizeMessageId(id);
+    if (!normalized || !state.chat.has(normalized)) return;
+
+    var selected = state.selectedMessages.has(normalized);
+    if (selected) state.selectedMessages.delete(normalized);
+    else state.selectedMessages.add(normalized);
+
+    var bubble = document.querySelector(
+      '#chat-messages .message[data-message-id="' + normalized + '"]'
+    );
+    if (bubble) {
+      bubble.classList.toggle('selected', !selected);
+      bubble.setAttribute('aria-pressed', selected ? 'false' : 'true');
+      var mark = bubble.querySelector('.message-select-mark');
+      if (mark) mark.textContent = selected ? '' : '✓';
+    }
+
+    updateSelectionToolbar();
+  }
+
+  async function deleteSelectedMessages(scope) {
+    var ids = selectedMessageIds();
+    if (!ids.length) {
+      toast('Selecione ao menos uma mensagem.', true);
+      return;
+    }
+
+    var entries = ids
+      .map(function (id) {
+        return { id: id, entry: state.chat.get(id) };
+      })
+      .filter(function (item) {
+        return Boolean(item.entry);
+      });
+    if (!entries.length) {
+      toast('As mensagens selecionadas não estão mais disponíveis.', true);
+      setSelectionMode(false);
+      return;
+    }
+
+    if (scope === 'all') {
+      var notMine = entries.filter(function (item) {
+        return !messageIsMine(item.entry);
+      });
+      if (notMine.length) {
+        toast('Só é possível apagar para todos as mensagens que você enviou.', true);
+        return;
+      }
+
+      var confirmed = window.confirm(
+        'Apagar ' +
+          (entries.length === 1 ? 'esta mensagem' : 'estas ' + entries.length + ' mensagens') +
+          ' para todos? O conteúdo será removido dos relays e não poderá ser recuperado.'
+      );
+      if (!confirmed) return;
+
+      var failed = [];
+      for (var i = 0; i < entries.length; i += 1) {
+        var item = entries[i];
+        var published = await publishDeleteFor(item.id);
+        if (!published) {
+          failed.push(item.id);
+          continue;
+        }
+        var info = purgeMessageLocally(item.id, true);
+        if (info) removeRelayMedia(info.refs);
+      }
+
+      state.selectedMessages = new Set(failed);
+      state.selectionMode = failed.length > 0;
+      renderChat();
+      renderContacts();
+      updateMessageBadge();
+      updateSelectionToolbar();
+
+      if (failed.length) {
+        toast(
+          failed.length +
+            (failed.length === 1
+              ? ' mensagem não pôde ser apagada. Tente novamente.'
+              : ' mensagens não puderam ser apagadas. Tente novamente.'),
+          true
+        );
+      } else {
+        toast(
+          entries.length === 1
+            ? 'Mensagem apagada para todos.'
+            : entries.length + ' mensagens apagadas para todos.'
+        );
+      }
+      return;
+    }
+
+    var confirmedMe = window.confirm(
+      'Apagar ' +
+        (entries.length === 1 ? 'esta mensagem' : 'estas ' + entries.length + ' mensagens') +
+        ' somente deste dispositivo? Os outros participantes continuam vendo.'
+    );
+    if (!confirmedMe) return;
+
+    entries.forEach(function (item) {
+      purgeMessageLocally(item.id, true);
+    });
+    state.selectionMode = false;
+    state.selectedMessages.clear();
+    renderChat();
+    renderContacts();
+    updateMessageBadge();
+    updateSelectionToolbar();
+    toast(
+      entries.length === 1
+        ? 'Mensagem apagada deste dispositivo.'
+        : entries.length + ' mensagens apagadas deste dispositivo.'
+    );
+  }
+
+  function observeChatVisibility(list) {
+    if (chatVisibilityObserver) {
+      chatVisibilityObserver.disconnect();
+      chatVisibilityObserver = null;
+    }
+    if (!list || !state.peer || !state.identity) return;
+
+    if (typeof IntersectionObserver !== 'function') {
+      // Fallback: sem observer, a conversa aberta marca os TTL como lidos.
+      var fallback = [];
+      state.chat.forEach(function (entry, id) {
+        if (messageIsMine(entry) || !messageTtlOf(entry)) return;
+        if (state.messageRead.has(id)) return;
+        fallback.push(id);
+      });
+      if (fallback.length) markMessagesRead(fallback);
+      return;
+    }
+
+    chatVisibilityObserver = new IntersectionObserver(
+      function (entries) {
+        entries.forEach(function (item) {
+          if (!item.isIntersecting) return;
+          var id = normalizeMessageId(item.target.dataset.messageId);
+          var entry = state.chat.get(id);
+          if (!entry || messageIsMine(entry) || !messageTtlOf(entry)) return;
+          if (state.messageRead.has(id)) return;
+          markMessagesRead([id]);
+          refreshChatTimerFor(id);
+        });
+      },
+      { root: list, threshold: 0.35 }
+    );
+
+    list.querySelectorAll('.message[data-message-id]').forEach(function (node) {
+      chatVisibilityObserver.observe(node);
+    });
   }
 
   function stopChatSubscriptions() {
@@ -4508,7 +5664,7 @@
 
       var key = logicalId(block);
       if (!key || state.chat.has(key) || state.chatPending.has(key)) continue;
-      if (block.app !== APP) continue;
+      if (block.app !== APP || isMessageHidden(key)) continue;
 
       state.chatPending.add(key);
 
@@ -4524,12 +5680,20 @@
         return;
       }
 
+      var payload = text === null ? null : messagePayload(text);
       state.chat.set(key, {
         block: block,
         text: text,
-        payload: text === null ? null : messagePayload(text),
+        payload: payload,
       });
       state.chatPending.delete(key);
+
+      if (
+        messageTtlOf({ block: block, payload: payload }) === 0 &&
+        !sameKey(queryValue(block, 'from'), state.identity.publicKey)
+      ) {
+        markMessagesRead([key]);
+      }
 
       handleMessageBlock(block);
     }
@@ -4549,6 +5713,7 @@
 
     var key = logicalId(block);
     if (!key || state.chat.has(key) || state.chatPending.has(key)) return;
+    if (isMessageHidden(key)) return;
 
     state.chatPending.add(key);
     var text = null;
@@ -4563,12 +5728,18 @@
       return;
     }
 
+    var payload = text === null ? null : messagePayload(text);
     state.chat.set(key, {
       block: block,
       text: text,
-      payload: text === null ? null : messagePayload(text),
+      payload: payload,
     });
     state.chatPending.delete(key);
+
+    if (messageTtlOf({ block: block, payload: payload }) === 0 && !sameKey(from, me)) {
+      markMessagesRead([key]);
+    }
+
     scheduleChatRender();
   }
 
@@ -4591,6 +5762,14 @@
 
     if (state.peer && sameKey(state.peer, peer) && mergePeerReads(peer, results[2])) {
       renderChat();
+    }
+
+    // Mensagens cujo prazo venceu enquanto o app estava fechado são limpas
+    // assim que a conversa é carregada; o tombstone é reenviado se necessário.
+    if (state.peer && sameKey(state.peer, peer)) {
+      sweepExpiredMessages({ silent: true }).catch(function () {
+        /* melhor esforço */
+      });
     }
   }
 
@@ -4658,6 +5837,8 @@
     // nem registrar duas assinaturas de recibo de leitura.
     if (state.chatOpeningPeer && sameKey(state.chatOpeningPeer, peer)) return;
 
+    if (state.peer && !sameKey(state.peer, peer)) clearChatMedia();
+
     var openSeq = state.chatOpenSeq + 1;
     state.chatOpenSeq = openSeq;
     state.chatOpeningPeer = peer;
@@ -4671,8 +5852,12 @@
     state.chat = new Map();
     state.chatPending = new Set();
     state.chatUnsubs = [];
+    state.selectionMode = false;
+    state.selectedMessages.clear();
+    ensureChatTtlTimer();
 
     updateChatHeader();
+    updateSelectionToolbar();
     var layout = byId('direct-layout');
     if (layout) layout.classList.add('thread-open');
     renderChat();
@@ -4683,6 +5868,7 @@
       await loadConversation(peer);
       if (openSeq !== state.chatOpenSeq || !sameKey(state.peer, peer)) return;
       subscribeConversation(peer);
+      flushPendingDeletes();
     } catch (error) {
       reportError(error.message);
     } finally {
@@ -4695,6 +5881,10 @@
     if (!peer) return;
     if (state.chatMediaBusy) {
       toast('Aguarde o envio de mídia terminar antes de apagar a conversa.', true);
+      return;
+    }
+    if (state.chatMediaQueue.length) {
+      toast('Envie ou remova os anexos antes de apagar a conversa.', true);
       return;
     }
 
@@ -4718,12 +5908,16 @@
 
     stopAudioRecording(true);
     stopChatSubscriptions();
+    stopChatTtlTimer();
     state.peer = null;
     state.chat = new Map();
     state.chatPending = new Set();
     state.chatUnsubs = [];
+    state.selectionMode = false;
+    state.selectedMessages.clear();
 
     updateChatHeader();
+    updateSelectionToolbar();
     var layout = byId('direct-layout');
     if (layout) layout.classList.remove('thread-open');
     renderChat();
@@ -4733,22 +5927,7 @@
 
   function setChatHint(message) {
     var hint = byId('chat-media-hint');
-    if (hint) hint.textContent = message || 'Imagem até 500px · áudio até 15s.';
-  }
-
-  function blobToBase64(blob) {
-    return new Promise(function (resolve, reject) {
-      var reader = new FileReader();
-      reader.onload = function () {
-        var result = String(reader.result || '');
-        var comma = result.indexOf(',');
-        resolve(comma >= 0 ? result.slice(comma + 1) : '');
-      };
-      reader.onerror = function () {
-        reject(new Error('Não foi possível ler o áudio gravado.'));
-      };
-      reader.readAsDataURL(blob);
-    });
+    if (hint) hint.textContent = message || 'Fotos, vídeos e áudios · vários arquivos.';
   }
 
   function chooseAudioMime() {
@@ -4768,7 +5947,25 @@
     }
 
     var peer = state.peer;
-    var serialized = typeof content === 'string' ? content : JSON.stringify(content);
+    var base =
+      typeof content === 'string'
+        ? { text: content }
+        : {
+            text: content && typeof content.text === 'string' ? content.text : '',
+            media: content && Array.isArray(content.media) ? content.media : [],
+            ttl: content && content.ttl,
+          };
+    var ttl = CHAT_TTL_PRESETS.indexOf(Number(base.ttl)) > 0 ? Number(base.ttl) : 0;
+    if (!ttl && CHAT_TTL_PRESETS.indexOf(Number(state.chatTtl)) > 0) {
+      ttl = Number(state.chatTtl);
+    }
+    if (ttl) base.ttl = ttl;
+    var serialized =
+      ttl || (base.media && base.media.length)
+        ? JSON.stringify(base)
+        : typeof content === 'string'
+          ? content
+          : base.text;
     var output = await publish({
       mode: 'message',
       query: [
@@ -4793,56 +5990,259 @@
     return output;
   }
 
-  async function handleChatImage(file) {
-    var picker = byId('chat-image');
+  /* --------------------------- mídia no chat ---------------------------- */
 
+  function renderChatMediaQueue() {
+    renderMediaQueue(byId('chat-media-queue'), state.chatMediaQueue, {
+      onRemove: removeChatMediaEntry,
+      onRetry: retryChatMediaEntry,
+    });
+    updateChatHeader();
+  }
+
+  async function prepareChatMediaEntry(entry) {
+    if (!entry || !entry.file) return;
+    entry.status = 'preparing';
+    entry.error = '';
+    entry.ref = null;
+    renderChatMediaQueue();
+    try {
+      var prepared = await prepareMediaFor(entry.file, {
+        imageDimension: MAX_CHAT_IMAGE_DIMENSION,
+        maxImageBytes: MAX_CHAT_IMAGE_BYTES,
+        maxSourceBytes: 64 * 1024 * 1024,
+      });
+      entry.prepared = prepared;
+      if (entry.previewUrl) {
+        try {
+          URL.revokeObjectURL(entry.previewUrl);
+        } catch (error) {
+          /* ignore */
+        }
+      }
+      entry.previewUrl = URL.createObjectURL(prepared.blob || prepared.file || entry.file);
+      entry.status = 'ready';
+    } catch (error) {
+      entry.status = 'error';
+      entry.error = error.message;
+    }
+    renderChatMediaQueue();
+  }
+
+  function addChatMedia(files) {
     if (!state.peer) {
-      if (picker) picker.value = '';
-      toast('Abra uma conversa antes de enviar uma imagem.', true);
+      toast('Abra uma conversa antes de enviar mídia.', true);
       return;
     }
-    if (!file || state.chatMediaBusy || state.audioRecording) {
-      if (picker) picker.value = '';
+    var list = Array.prototype.slice.call(files || []).filter(function (file) {
+      return file && file.size > 0;
+    });
+    if (!list.length) return;
+
+    var room = MAX_MEDIA_FILES - state.chatMediaQueue.length;
+    if (room <= 0) {
+      toast('Você já selecionou ' + MAX_MEDIA_FILES + ' arquivos.', true);
       return;
+    }
+    if (list.length > room) {
+      toast(
+        'Apenas ' + room + ' arquivo(s) foram adicionados (limite de ' + MAX_MEDIA_FILES + ').',
+        true
+      );
     }
 
-    var input = byId('chat-input');
+    list.slice(0, room).forEach(function (file) {
+      var entry = createMediaEntry(file);
+      state.chatMediaQueue.push(entry);
+      prepareChatMediaEntry(entry);
+    });
+    setChatHint('');
+    renderChatMediaQueue();
+  }
+
+  function removeChatMediaEntry(entry) {
+    var index = state.chatMediaQueue.indexOf(entry);
+    if (index === -1) return;
+    state.chatMediaQueue.splice(index, 1);
+    releaseMediaEntry(entry);
+    renderChatMediaQueue();
+  }
+
+  function clearChatMedia() {
+    state.chatMediaQueue.forEach(releaseMediaEntry);
+    state.chatMediaQueue = [];
+    renderChatMediaQueue();
+    var picker = byId('chat-image');
+    if (picker) picker.value = '';
+  }
+
+  function retryChatMediaEntry(entry) {
+    if (!entry) return;
+    if (!entry.prepared) {
+      prepareChatMediaEntry(entry);
+      return;
+    }
+    entry.status = 'ready';
+    entry.error = '';
+    renderChatMediaQueue();
+  }
+
+  async function uploadChatMediaEntry(entry) {
+    if (!entry || !entry.prepared) {
+      throw new Error('Arquivo ainda não está pronto.');
+    }
+    if (entry.ref) return entry.ref;
+
+    var prepared = entry.prepared;
+    var blob = prepared.blob || prepared.file || entry.file;
+    entry.status = 'encrypting';
+    entry.progress = 0;
+    entry.error = '';
+    renderChatMediaQueue();
+
+    var encrypted;
+    try {
+      var bytes = new Uint8Array(await blob.arrayBuffer());
+      encrypted = await onpostt.encryptMediaBytes(bytes);
+    } catch (error) {
+      entry.status = 'error';
+      entry.error = 'Não foi possível cifrar a mídia: ' + (error.message || 'erro desconhecido');
+      renderChatMediaQueue();
+      throw error;
+    }
+
+    var ciphertext = onpostt.bytesToBlob(encrypted.ciphertext, 'application/octet-stream');
+    entry.status = 'uploading';
+    entry.progress = 0;
+
+    entry.upload = mediaApi().upload({
+      blob: ciphertext,
+      kind: prepared.kind,
+      mime: prepared.mime,
+      // O nome original viaja cifrado no envelope; não é enviado ao relay.
+      encrypted: true,
+      privateKey: state.identity.privateKey,
+      onProgress: function (loaded, total) {
+        entry.progress = total ? Math.min(100, (loaded / total) * 100) : 0;
+        scheduleMediaQueueRender();
+      },
+    });
+
+    return entry.upload.promise
+      .then(function (media) {
+        entry.ref = mediaApi().reference(media, {
+          mime: prepared.mime,
+          width: prepared.width,
+          height: prepared.height,
+          duration: prepared.duration,
+          encrypted: true,
+          name: prepared.originalName || (entry.file && entry.file.name) || '',
+          encryption: { key: encrypted.key, iv: encrypted.iv },
+        });
+        entry.status = 'ready';
+        entry.progress = 100;
+        entry.upload = null;
+        renderChatMediaQueue();
+        return entry.ref;
+      })
+      .catch(function (error) {
+        entry.upload = null;
+        entry.status = 'error';
+        entry.error = error.message || 'Falha ao enviar a mídia.';
+        renderChatMediaQueue();
+        throw error;
+      });
+  }
+
+  async function sendChatMediaQueue() {
+    if (state.chatMediaBusy) return;
+    if (!state.peer) return;
+    if (!state.chatMediaQueue.length) return;
+
     var peer = state.peer;
+    var input = byId('chat-input');
     var caption = input ? input.value.trim() : '';
+    var queue = state.chatMediaQueue.slice();
+    var refs = [];
+    var sent = [];
+    var failed = 0;
 
     state.chatMediaBusy = true;
     updateChatHeader();
-    setChatHint('Preparando imagem…');
+    setChatHint('Preparando mídia…');
 
     try {
-      var image = await onpostt.prepareImage(file, {
-        maxDimension: MAX_CHAT_IMAGE_DIMENSION,
-        maxBytes: MAX_CHAT_IMAGE_BYTES,
-        maxSourceBytes: 12 * 1024 * 1024,
-        mime: 'image/jpeg',
+      var readyEntries = queue.filter(function (entry) {
+        return Boolean(entry.prepared);
       });
+      failed += queue.length - readyEntries.length;
 
-      setChatHint('Enviando imagem…');
-      await sendMessageContent({
-        text: caption,
-        image: {
-          mime: image.mime,
-          data: image.data,
-          width: image.width,
-          height: image.height,
+      var uploads = await runMediaUploads(
+        readyEntries,
+        function (entry) {
+          return uploadChatMediaEntry(entry);
         },
+        function (doneCount, total) {
+          setChatHint('Enviando mídia ' + doneCount + ' de ' + total + '…');
+        }
+      );
+
+      uploads.forEach(function (result, index) {
+        if (result.ok) {
+          refs.push(result.value);
+          sent.push(readyEntries[index]);
+        } else {
+          failed += 1;
+        }
       });
 
-      if (input && sameKey(state.peer, peer)) input.value = '';
-      toast('Imagem enviada.');
+      if (refs.length) {
+        await sendMessageContent({ text: caption, media: refs });
+        if (input && sameKey(state.peer, peer)) input.value = '';
+        state.chatMediaQueue = state.chatMediaQueue.filter(function (item) {
+          return sent.indexOf(item) === -1;
+        });
+        sent.forEach(releaseMediaEntry);
+        clearFailureCacheFor(refs);
+        renderChatMediaQueue();
+      }
+
+      if (failed) {
+        toast(failed + ' arquivo(s) não puderam ser enviados. Tente novamente.', true);
+      } else if (refs.length) {
+        toast(refs.length === 1 ? 'Mídia enviada.' : refs.length + ' arquivos enviados.');
+      }
     } catch (error) {
       reportError(error.message);
     } finally {
       state.chatMediaBusy = false;
       updateChatHeader();
       setChatHint('');
-      if (picker) picker.value = '';
     }
+  }
+
+  function clearFailureCacheFor(refs) {
+    var api = mediaApi();
+    if (!api) return;
+    (refs || []).forEach(function (ref) {
+      if (ref && ref.id) api.clearFailure(ref.id);
+    });
+  }
+
+  async function handleChatMediaSelection(files) {
+    var picker = byId('chat-image');
+    if (!state.peer) {
+      if (picker) picker.value = '';
+      toast('Abra uma conversa antes de enviar mídia.', true);
+      return;
+    }
+    if (state.audioRecording) {
+      if (picker) picker.value = '';
+      toast('Pare a gravação antes de anexar outros arquivos.', true);
+      return;
+    }
+    addChatMedia(files);
+    if (picker) picker.value = '';
   }
 
   function cleanupAudioRecording(recording) {
@@ -4858,7 +6258,7 @@
 
   async function finishAudioRecording(recording, blob) {
     var duration = Math.min(
-      15,
+      CHAT_AUDIO_LIMIT_MS / 1000,
       Math.max(0.5, (Date.now() - recording.startedAt) / 1000)
     );
     var cancelled = recording.cancelled;
@@ -4882,31 +6282,27 @@
       return;
     }
 
-    state.chatMediaBusy = true;
-    updateChatHeader();
-    setChatHint('Enviando áudio…');
-
+    var extension = /ogg/i.test(mime) ? 'ogg' : /mp4|m4a/i.test(mime) ? 'm4a' : 'webm';
+    var file;
     try {
-      var data = await blobToBase64(blob);
-      if (data.length > MAX_CHAT_AUDIO_BASE64) {
-        throw new Error('O áudio ficou grande demais para o envelope cifrado.');
-      }
-      await sendMessageContent({
-        text: '',
-        audio: {
-          mime: mime,
-          data: data,
-          duration: Math.round(duration * 10) / 10,
-        },
-      });
-      toast('Áudio enviado.');
+      file = new File([blob], 'audio-' + Date.now() + '.' + extension, { type: mime });
     } catch (error) {
-      reportError(error.message);
-    } finally {
-      state.chatMediaBusy = false;
-      updateChatHeader();
-      setChatHint('');
+      file = blob;
     }
+
+    var entry = createMediaEntry(file);
+    entry.durationHint = Math.round(duration * 10) / 10;
+    state.chatMediaQueue.push(entry);
+    renderChatMediaQueue();
+    await prepareChatMediaEntry(entry);
+    if (entry.prepared && !entry.prepared.duration) {
+      entry.prepared.duration = entry.durationHint;
+    }
+    if (entry.status === 'error') {
+      reportError(entry.error || 'Não foi possível preparar o áudio.');
+      return;
+    }
+    await sendChatMediaQueue();
   }
 
   function stopAudioRecording(cancel) {
@@ -4936,7 +6332,7 @@
       return;
     }
     if (state.chatMediaBusy) {
-      toast('Aguarde o envio da imagem terminar.', true);
+      toast('Aguarde o envio da mídia terminar.', true);
       return;
     }
     if (
@@ -5005,7 +6401,8 @@
       recorder.start(250);
       state.chatMediaBusy = false;
       updateChatHeader();
-      setChatHint('Gravando… 0,0s de 15s. Clique em Parar e enviar.');
+      var audioLimitLabel = Math.round(CHAT_AUDIO_LIMIT_MS / 1000) + 's';
+      setChatHint('Gravando… 0,0s de ' + audioLimitLabel + '. Clique em Parar e enviar.');
 
       recording.interval = setInterval(function () {
         if (state.audioRecording !== recording) return;
@@ -5014,7 +6411,9 @@
           stopAudioRecording(false);
           return;
         }
-        setChatHint('Gravando… ' + (elapsed / 1000).toFixed(1) + 's de 15s.');
+        setChatHint(
+          'Gravando… ' + (elapsed / 1000).toFixed(1) + 's de ' + audioLimitLabel + '.'
+        );
       }, 200);
     } catch (error) {
       if (state.audioRecording) {
@@ -5035,6 +6434,11 @@
   async function handleSendMessage(event) {
     event.preventDefault();
     if (!state.peer) return;
+
+    if (state.chatMediaQueue.length) {
+      await sendChatMediaQueue();
+      return;
+    }
 
     var peer = state.peer;
     var input = byId('chat-input');
@@ -5998,35 +7402,72 @@
 
     byId('compose-form').addEventListener('submit', async function (event) {
       event.preventDefault();
-      if (state.imageBusy) {
-        reportError('Aguarde o processamento da foto.');
+      if (state.composeMediaBusy) {
+        reportError('Aguarde o envio da mídia terminar.');
+        return;
+      }
+      if (
+        state.composeMedia.some(function (entry) {
+          return entry.status === 'preparing';
+        })
+      ) {
+        reportError('Aguarde o preparo dos arquivos.');
         return;
       }
 
       var text = byId('post-content').value.trim();
-      if (!text && !state.pendingImage) return;
+      if (!text && !state.composeMedia.length) return;
+
+      var broken = state.composeMedia.filter(function (entry) {
+        return entry && !entry.prepared;
+      });
+      if (broken.length) {
+        reportError('Remova ou tente novamente os arquivos que falharam.');
+        return;
+      }
 
       var topics = extractTopicsFromText(text).slice(0, MAX_TOPICS);
       state.composeTopics = topics;
-      var content = text;
-      if (state.pendingImage) {
-        content = {
-          image: {
-            mime: state.pendingImage.mime,
-            data: state.pendingImage.data,
-            width: state.pendingImage.width,
-            height: state.pendingImage.height,
-          },
-        };
-        if (text) content.text = text;
-      } else if (topics.length) {
-        content = { text: text };
-      }
-      if (topics.length) content.topics = topics;
 
       var button = byId('publish-button');
+      var hint = byId('image-hint');
+      var previousHint = hint ? hint.textContent : '';
+      state.composeMediaBusy = true;
       setBusy(button, true);
       try {
+        var composeEntries = state.composeMedia.slice();
+        var uploads = await runMediaUploads(
+          composeEntries,
+          function (entry) {
+            return uploadComposeEntry(entry);
+          },
+          function (doneCount, total) {
+            if (hint) {
+              hint.textContent = 'Enviando mídia ' + doneCount + ' de ' + total + '…';
+            }
+          }
+        );
+
+        var refs = [];
+        var uploadFailure = null;
+        uploads.forEach(function (result) {
+          if (result.ok) refs.push(result.value);
+          else if (!uploadFailure) uploadFailure = result.error;
+        });
+        if (uploadFailure) throw uploadFailure;
+
+        var content;
+        if (refs.length) {
+          content = { media: refs };
+          if (text) content.text = text;
+        } else {
+          content = text;
+        }
+        if (topics.length) {
+          if (typeof content === 'string') content = { text: content };
+          content.topics = topics;
+        }
+
         var output = await publish({
           mode: 'post',
           query: [],
@@ -6045,7 +7486,7 @@
           clear(composePreviews);
           composePreviews.hidden = true;
         }
-        clearPendingImage();
+        clearComposeMedia();
         state.trendingFetchedAt = 0;
 
         // Insere apenas o post recém-publicado. Não recarrega o feed inteiro,
@@ -6063,10 +7504,12 @@
           renderPostSurfaces();
         }
 
-        toast('Post publicado.');
+        toast(refs.length ? 'Publicação com mídia publicada.' : 'Post publicado.');
       } catch (error) {
         reportError(error.message);
       } finally {
+        state.composeMediaBusy = false;
+        if (hint) hint.textContent = previousHint || 'Fotos, vídeos e áudios · até 10 arquivos.';
         setBusy(button, false);
       }
     });
@@ -6097,14 +7540,14 @@
       });
     }
 
-    byId('post-image').addEventListener('change', function (event) {
-      var file = event.target.files && event.target.files[0];
-      if (file) handleImageSelection(file);
-    });
-
-    byId('remove-image').addEventListener('click', function () {
-      clearPendingImage();
-    });
+    var postMediaInput = byId('post-media');
+    if (postMediaInput) {
+      postMediaInput.addEventListener('change', function (event) {
+        var files = event.target.files ? Array.prototype.slice.call(event.target.files) : [];
+        if (files.length) addComposeMedia(files);
+        postMediaInput.value = '';
+      });
+    }
 
     byId('profile-form').addEventListener('submit', handleProfileSave);
 
@@ -6330,15 +7773,105 @@
     byId('chat-form').addEventListener('submit', handleSendMessage);
 
     byId('chat-image').addEventListener('change', function (event) {
-      var file = event.target.files && event.target.files[0];
-      if (file) handleChatImage(file);
+      var files = event.target.files ? Array.prototype.slice.call(event.target.files) : [];
+      if (files.length) {
+        handleChatMediaSelection(files).catch(function (error) {
+          reportError(error.message);
+        });
+      }
     });
+
+    var chatMediaSend = byId('chat-media-send');
+    if (chatMediaSend) {
+      chatMediaSend.addEventListener('click', function () {
+        sendChatMediaQueue();
+      });
+    }
+
+    var chatMediaClear = byId('chat-media-clear');
+    if (chatMediaClear) {
+      chatMediaClear.addEventListener('click', function () {
+        if (state.chatMediaBusy) return;
+        clearChatMedia();
+      });
+    }
 
     byId('chat-audio').addEventListener('click', function () {
       startAudioRecording();
     });
 
     byId('delete-chat').addEventListener('click', deleteConversation);
+
+    var selectMessages = byId('select-messages');
+    if (selectMessages) {
+      selectMessages.addEventListener('click', function () {
+        setSelectionMode(!state.selectionMode);
+      });
+    }
+
+    var selectionCancel = byId('chat-selection-cancel');
+    if (selectionCancel) {
+      selectionCancel.addEventListener('click', function () {
+        setSelectionMode(false);
+      });
+    }
+
+    var deleteMe = byId('chat-delete-me');
+    if (deleteMe) {
+      deleteMe.addEventListener('click', function () {
+        deleteSelectedMessages('me').catch(function (error) {
+          reportError(error.message);
+        });
+      });
+    }
+
+    var deleteAll = byId('chat-delete-all');
+    if (deleteAll) {
+      deleteAll.addEventListener('click', function () {
+        deleteSelectedMessages('all').catch(function (error) {
+          reportError(error.message);
+        });
+      });
+    }
+
+    var chatTtl = byId('chat-ttl');
+    if (chatTtl) {
+      chatTtl.addEventListener('change', function () {
+        var value = Number(chatTtl.value);
+        state.chatTtl = CHAT_TTL_PRESETS.indexOf(value) > 0 ? value : 0;
+      });
+    }
+
+    var chatMessages = byId('chat-messages');
+    if (chatMessages) {
+      chatMessages.addEventListener(
+        'click',
+        function (event) {
+          if (!state.selectionMode) return;
+          var bubble =
+            event.target && event.target.closest
+              ? event.target.closest('.message[data-message-id]')
+              : null;
+          if (!bubble) return;
+          event.preventDefault();
+          event.stopPropagation();
+          toggleMessageSelection(bubble.dataset.messageId);
+        },
+        true
+      );
+
+      chatMessages.addEventListener('keydown', function (event) {
+        if (!state.selectionMode) return;
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        var bubble =
+          event.target && event.target.closest
+            ? event.target.closest('.message[data-message-id]')
+            : null;
+        if (!bubble) return;
+        event.preventDefault();
+        toggleMessageSelection(bubble.dataset.messageId);
+      });
+    }
 
     byId('refresh-chat').addEventListener('click', function () {
       if (!state.peer) return;
@@ -6451,6 +7984,10 @@
         syncPresenceBeaconSubscriptions(Array.from(state.presenceWatched));
       }
 
+      // Exclusões que ficaram pendentes enquanto o relay estava offline são
+      // reenviadas assim que a conexão volta, mesmo sem conversa aberta.
+      if (state.ready) flushPendingDeletes();
+
       // Em uma reconexão, a assinatura global pode ter perdido mensagens
       // acima do pequeno lote inicial. Recarrega uma vez a conversa aberta
       // para garantir consistência sem criar assinaturas por contato.
@@ -6474,6 +8011,10 @@
     // A lista de relays mudou (interface): reconecta com os hosts atualizados.
     window.addEventListener('onpostt:relays-changed', function () {
       reconnectRelays();
+    });
+
+    window.addEventListener('onpostt:relays-reconnected', function () {
+      flushPendingDeletes();
     });
   }
 
@@ -6514,6 +8055,9 @@
     }
 
     loadHiddenChats();
+    loadHiddenMessages();
+    loadReadTimes();
+    loadPendingDeletes();
     updateIdentityUi();
     bindEvents();
     bindLibraryEvents();
@@ -6562,6 +8106,7 @@
     subscribeInbox();
     if (MESSAGES_PAGE) startPresence();
     state.ready = true;
+    flushPendingDeletes();
 
     if (POST_PAGE) {
       var requestedPost = params.get('post');

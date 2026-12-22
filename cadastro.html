@@ -5,57 +5,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
 
-  <!-- SEO e cadastro -->
   <title>Criar conta — Onpostt</title>
-
-  <meta
-    name="description"
-    content="Crie sua identidade digital no Onpostt. Gere suas chaves criptográficas e configure seu cofre de identidade protegido por senha para entrar em uma rede social descentralizada."
-  >
-
+  <meta name="description" content="Crie sua conta no Onpostt.">
   <meta name="author" content="Onpostt">
   <meta name="robots" content="noindex, nofollow">
-  <meta name="googlebot" content="noindex, nofollow">
   <meta name="referrer" content="strict-origin-when-cross-origin">
 
-  <!-- Idioma e tema -->
   <meta http-equiv="content-language" content="pt-BR">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#1e1928">
 
-  <!-- Open Graph -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Onpostt">
   <meta property="og:title" content="Criar conta — Onpostt">
-  <meta
-    property="og:description"
-    content="Crie sua identidade digital e faça parte de uma rede social descentralizada, com controle sobre suas chaves e sua presença online."
-  >
   <meta property="og:url" content="https://onpostt.com/criar-conta">
   <meta property="og:locale" content="pt_BR">
 
-  <!-- Twitter / X -->
-  <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="Criar conta — Onpostt">
-  <meta
-    name="twitter:description"
-    content="Sua identidade digital começa aqui. Crie sua conta no Onpostt."
-  >
-
-  <!-- Favicons -->
   <link rel="icon" href="/favicon.ico" sizes="any">
-  <link
-    rel="icon"
-    type="image/png"
-    href="/images/favicon-32x32.png"
-    sizes="32x32"
-  >
-  <link
-    rel="apple-touch-icon"
-    href="/images/apple-touch-icon.png"
-  >
+  <link rel="icon" type="image/png" href="/images/favicon-32x32.png" sizes="32x32">
+  <link rel="apple-touch-icon" href="/images/apple-touch-icon.png">
 
-  <!-- CSS -->
   <link rel="stylesheet" href="css/site.css">
   <link rel="stylesheet" href="css/auth.css">
 </head>
@@ -66,7 +35,6 @@
       <a class="brand" href="/">
         <span class="brand-mark" aria-hidden="true">o/</span>
         <span>onpostt</span>
-        <small>cadastro</small>
       </a>
       <nav class="site-nav" aria-label="Navegação principal">
         <a href="/">Início</a>
@@ -78,29 +46,18 @@
   <main class="container auth-main">
     <div class="auth-layout">
       <section class="auth-copy" aria-labelledby="register-page-title">
-        <span class="pill pill-accent">SEJA LIVRE</span>
         <h1 id="register-page-title">Crie sua chave. Leve seu cofre.</h1>
         <p class="muted">
-          O cadastro gera um par de chaves secp256k1 no navegador. A senha
-          cifra o arquivo que guarda sua chave privada; ela não é enviada ao
-          relay e não pode ser recuperada por ele.
+          Sua conta é protegida por um arquivo criptografado gerado diretamente no seu navegador.
         </p>
-        <ul class="auth-points">
-          <li>O username é o nome exibido no perfil.</li>
-          <li>O cofre é portátil e pede a senha ao ser importado.</li>
-          <li>Você pode manter a sessão neste dispositivo por 30 dias.</li>
-          <li>Sem o cofre e a senha, a identidade não pode ser recuperada.</li>
-        </ul>
         <div class="callout warn">
-          <strong>Guarde o download.</strong> O arquivo cifrado é a sua cópia
-          portátil. Ele não fica no servidor e não há e-mail de recuperação.
+          <strong>Guarde seu cofre:</strong> Não há recuperação de senha por e-mail. Sem o arquivo e a senha, você perde o acesso à conta.
         </div>
       </section>
 
       <section class="card auth-card" aria-labelledby="register-title">
         <div class="auth-head">
-          <h2 id="register-title">Criar identidade</h2>
-          <p class="muted small">Tudo acontece localmente, neste navegador.</p>
+          <h2 id="register-title">Criar conta</h2>
         </div>
 
         <div class="auth-notice" id="register-session-notice" role="status" hidden></div>
@@ -111,7 +68,6 @@
             <span>Nome de usuário</span>
             <input class="input" id="register-username" type="text" minlength="3" maxlength="40" autocomplete="username" spellcheck="false" placeholder="Como você quer aparecer" required>
           </label>
-          <p class="faint small auth-hint">Não é um login central. Duas pessoas podem escolher o mesmo nome; a pubkey é a identidade.</p>
 
           <label class="field">
             <span>Senha do cofre</span>
@@ -119,7 +75,7 @@
           </label>
           <div class="password-meter weak" id="password-meter" aria-live="polite">
             <span class="password-meter-bar" aria-hidden="true"></span>
-            <span class="password-meter-text" id="password-meter-text">Use pelo menos 10 caracteres.</span>
+            <span class="password-meter-text" id="password-meter-text">Mínimo de 10 caracteres.</span>
           </div>
 
           <label class="field">
@@ -129,20 +85,18 @@
 
           <label class="check">
             <input type="checkbox" id="register-remember" checked>
-            <span>Manter sessão neste dispositivo por <strong>30 dias</strong></span>
+            <span>Manter conectado por 30 dias</span>
           </label>
 
           <div class="form-actions">
-            <button class="btn btn-primary" type="submit" id="register-submit">Gerar chaves e criar cofre</button>
-            <!-- <span class="faint small">PBKDF2-SHA-256 · 600.000 iterações</span> -->
+            <button class="btn btn-primary" type="submit" id="register-submit">Criar conta</button>
           </div>
         </form>
 
         <section class="auth-success" id="register-success" aria-labelledby="register-success-title" hidden>
-          <h3 id="register-success-title">Identidade criada</h3>
+          <h3 id="register-success-title">Conta criada</h3>
           <p class="muted small">
-            Baixe o cofre cifrado agora. O download é a única cópia portátil
-            da chave privada.
+            Baixe seu arquivo de acesso agora para poder entrar em outros dispositivos.
           </p>
           <dl class="auth-summary">
             <div>
@@ -150,7 +104,7 @@
               <dd id="success-username">—</dd>
             </div>
             <div>
-              <dt>Pubkey</dt>
+              <dt>Chave pública</dt>
               <dd class="mono auth-pubkey" id="success-pubkey">—</dd>
             </div>
             <div>
@@ -159,24 +113,23 @@
             </div>
           </dl>
           <div class="form-actions">
-            <button class="btn btn-primary" type="button" id="download-vault">Baixar cofre cifrado</button>
-            <a class="btn" id="continue-demo" href="/">Entrar Agora</a>
+            <button class="btn btn-primary" type="button" id="download-vault">Baixar cofre</button>
+            <a class="btn" id="continue-demo" href="/">Entrar</a>
           </div>
           <p class="faint small" id="success-note">
-            A senha não foi armazenada. Se você perder o cofre e a senha, a
-            identidade não poderá ser recuperada.
+            Guarde este arquivo e sua senha em um local seguro.
           </p>
         </section>
 
-        <p class="auth-switch" id="register-switch">Já tem uma identidade? <a href="/login.html">Entrar</a>.</p>
+        <p class="auth-switch" id="register-switch">Já tem uma conta? <a href="/login.html">Entrar</a></p>
       </section>
     </div>
   </main>
 
   <footer class="site-footer">
     <div class="container">
-      <span>onpostt · chaves locais, blocos assinados</span>
-      <span><a href="/doc.html">Documentação</a> · <a href="/login.html">Entrar</a></span>
+      <span>onpostt</span>
+      <span><a href="/doc.html">Documentação</a></span>
     </div>
   </footer>
 

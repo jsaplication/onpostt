@@ -45,19 +45,71 @@
     return ordered;
   }
 
+  function canonicalMediaRef(ref) {
+    if (!isPlainObject(ref)) return ref;
+
+    var known = [
+      'id',
+      'kind',
+      'mime',
+      'size',
+      'sha256',
+      'origins',
+      'width',
+      'height',
+      'duration',
+      'encrypted',
+      'name',
+      'encryption',
+    ];
+    var ordered = {};
+    known.forEach(function (key) {
+      if (ref[key] !== undefined) ordered[key] = ref[key];
+    });
+
+    Object.keys(ref).forEach(function (key) {
+      if (known.indexOf(key) === -1) ordered[key] = ref[key];
+    });
+
+    return ordered;
+  }
+
   /*
    * O relay devolve os objetos JSON com as chaves reordenadas. Para o conteúdo
    * de posts, restauramos a ordem usada pelo cliente no momento da assinatura:
-   * image, text, topics — e, dentro de image, mime, data, width, height.
+   * image/media, text, topics — e, dentro de cada referência de mídia, a ordem
+   * fixa de `canonicalMediaRef`.
    */
   function canonicalPostContent(content) {
     if (!isPlainObject(content)) return content;
 
-    var known = ['image', 'text', 'topics'];
+    var known = ['image', 'media', 'text', 'topics'];
     var ordered = {};
     if (content.image !== undefined) ordered.image = canonicalPostImage(content.image);
+    if (content.media !== undefined && Array.isArray(content.media)) {
+      ordered.media = content.media.map(canonicalMediaRef);
+    }
     if (content.text !== undefined) ordered.text = content.text;
     if (content.topics !== undefined) ordered.topics = content.topics;
+
+    Object.keys(content).forEach(function (key) {
+      if (known.indexOf(key) === -1) ordered[key] = content[key];
+    });
+
+    return ordered;
+  }
+
+  function canonicalProfileContent(content) {
+    if (!isPlainObject(content)) return content;
+
+    var known = ['name', 'bio', 'image', 'media'];
+    var ordered = {};
+    if (content.name !== undefined) ordered.name = content.name;
+    if (content.bio !== undefined) ordered.bio = content.bio;
+    if (content.image !== undefined) ordered.image = canonicalPostImage(content.image);
+    if (content.media !== undefined && Array.isArray(content.media)) {
+      ordered.media = content.media.map(canonicalMediaRef);
+    }
 
     Object.keys(content).forEach(function (key) {
       if (known.indexOf(key) === -1) ordered[key] = content[key];
@@ -76,8 +128,9 @@
     };
 
     if (block.content !== undefined) {
-      ordered.content =
-        block.mode === 'post' ? canonicalPostContent(block.content) : block.content;
+      if (block.mode === 'post') ordered.content = canonicalPostContent(block.content);
+      else if (block.mode === 'profile') ordered.content = canonicalProfileContent(block.content);
+      else ordered.content = block.content;
     }
     if (block.app !== undefined) ordered.app = block.app;
 
@@ -85,6 +138,8 @@
       if (known.indexOf(key) === -1) ordered[key] = block[key];
     });
 
+    // O cliente assina o bloco já com `id` (o hash do objeto sem id/sig) e
+    // ainda sem `sig`, nessa mesma posição ao final das chaves conhecidas.
     if (Object.prototype.hasOwnProperty.call(block, 'id')) ordered.id = block.id;
     return ordered;
   }

@@ -3,8 +3,9 @@
 Relay HTTP/WebSocket para o protocolo **onpostt**: blocos JSON assinados com
 secp256k1, consultas por filtros, tópicos com ranking de trending, reações,
 comentários com respostas, notificações de interação e de novos seguidores,
-perfis públicos com foto, bloqueio/desbloqueio de usuários, fotos em base64 e
-mensagens diretas cifradas de ponta a ponta.
+perfis públicos com foto, bloqueio/desbloqueio de usuários, mídia fora do bloco
+(imagens, vídeos, áudios e arquivos) e mensagens diretas cifradas de ponta a
+ponta.
 
 O projeto é construído com **segurança em primeiro lugar**:
 
@@ -34,8 +35,10 @@ Um relay onpostt guarda **blocos assinados** e os entrega a aplicativos:
 O relay **nunca precisa da chave privada** de um usuário. Conteúdo de `post`,
 `profile`, `comment`, `like`, `reaction`, `follow`, `block`, `notification` e
 `delete` é público, mas consultas de leitura aplicam as relações de bloqueio
-ativas. Fotos de `post` viajam como base64 dentro do bloco assinado. Apenas o
-conteúdo de `message` é cifrado no cliente e permanece cifrado no banco.
+ativas. Fotos, vídeos, áudios e arquivos de `post`/`profile` ficam fora do
+bloco: o conteúdo assinado carrega apenas referências e metadados. Apenas o
+conteúdo de `message` é cifrado no cliente e permanece cifrado no banco; mídia
+de chat também é cifrada antes do upload.
 
 ### Páginas servidas
 
@@ -544,105 +547,74 @@ origem executando na página pode usar a sessão aberta; a CSP e o uso de
 significa perder a identidade portátil; a chave privada colada manualmente é a
 única alternativa nesse caso.
 
-### Fotos em posts
+### Mídia (fotos, vídeos e arquivos)
 
-A imagem é reduzida **no navegador** e enviada como base64 dentro do `content`.
-O relay não confia nas dimensões declaradas: decodifica os bytes, confere a
-assinatura do arquivo (JPEG/PNG), lê largura e altura reais do cabeçalho e
-rejeita imagens maiores que `MAX_IMAGE_DIMENSION` (500px) ou
-`MAX_IMAGE_BYTES` (72 KiB decodificados por padrão).
+Mídia **não fica mais em base64 dentro do bloco**. O cliente prepara o arquivo,
+envia os bytes para `POST /media` e grava no `content` apenas a referência
+(`id`, tipo, MIME, tamanho, hash, dimensões/duração e origem). O relay valida o
+conteúdo real pelos magic bytes, grava fora do banco e mantém só metadados.
+Mensagens antigas com `content.image`/`content.audio` em base64 não são mais
+renderizadas.
 
-Formato do conteúdo:
+Formato público (post):
 
 ```json
 {
   "text": "legenda opcional",
-  "image": {
-    "mime": "image/jpeg",
-    "data": "<base64 sem prefixo data:>",
-    "width": 500,
-    "height": 375
-  }
-}
-```
-
-Use `onpostt.prepareImage` no navegador. Ele redimensiona respeitando a
-proporção, converte para JPEG, comprime até o alvo e devolve o formato exato
-aceito pelo relay:
-
-```js
-async function publishPhoto(file, caption, privateKey) {
-  const image = await onpostt.prepareImage(file, {
-    maxDimension: 500,
-    maxBytes: 64 * 1024, // margem abaixo do limite de 72 KiB do relay
-    mime: 'image/jpeg',
-  });
-
-  const block = await onpostt.signBlock(
+  "media": [
     {
-      mode: 'post',
-      query: [],
-      app: 'meu-app',
-      content: {
-        ...(caption ? { text: caption } : {}),
-        image: {
-          mime: image.mime,
-          data: image.data, // base64 canônico, sem prefixo data:
-          width: image.width,
-          height: image.height,
-        },
-      },
-    },
-    privateKey
-  );
-
-  if (typeof block === 'string') throw new Error(block);
-  return onpostt.sendBlock(block);
+      "id": "123e4567-e89b-42d3-a456-426614174000",
+      "kind": "image",
+      "mime": "image/png",
+      "size": 48213,
+      "sha256": "<64 hex>",
+      "width": 1280,
+      "height": 720,
+      "origins": ["https://meu-relay.exemplo.com"]
+    }
+  ],
+  "topics": ["fotografia"]
 }
 ```
 
-`prepareImage` só existe no navegador, porque usa `canvas`, `FileReader` e
-`createImageBitmap`/`Image`. A demo oficial usa a mesma função, mostra a prévia
-e remove a foto do rascunho antes de publicar.
+O fluxo do cliente é:
 
-A foto do perfil usa o mesmo helper, mas o alvo é **150px** no maior lado. A
-imagem é preparada e pré-visualizada antes de salvar; o relay continua aceitando
-até 500px, o limite de protocolo para imagens. O conteúdo é estrito: quando há
-imagem, o relay aceita apenas `name`, `bio` e `image`:
+1. `onpostt.prepareMedia(file, {...})` valida o tipo e, para JPEG/PNG, reduz no
+   `canvas`; GIF/WebP/AVIF, vídeos, áudios e arquivos são mantidos como estão.
+2. `onposttMedia.upload({ blob, kind, mime, privateKey, onProgress })` assina um
+   token curto (`X-Onpostt-Media`) que amarra dono, tipo, tamanho e SHA-256.
+3. O relay responde `{ media: { id, kind, mime, size, sha256, width, height,
+   duration, origin } }`; `onposttMedia.reference(media, ...)` monta a referência
+   do bloco.
+4. Ao menos um relay precisa aceitar o upload; o cliente tenta os relays
+   configurados em ordem.
 
-```js
-const image = await onpostt.prepareImage(file, {
-  maxDimension: 150,
-  maxBytes: 64 * 1024,
-  mime: 'image/jpeg',
-});
-const block = await onpostt.signBlock(
-  {
-    mode: 'profile',
-    query: [],
-    app: 'meu-app',
-    content: {
-      name: 'Ana',
-      bio: 'Uma frase sobre mim',
-      image: {
-        mime: image.mime,
-        data: image.data,
-        width: image.width,
-        height: image.height,
-      },
-    },
-  },
-  privateKey
-);
+Cada arquivo é guardado em
+`<2 hex da pubkey>/<pubkey>/<kind>/<uuid>.<ext>`, nunca com o nome enviado pelo
+usuário. Limites padrão: imagem 10 MiB, vídeo 50 MiB (até 10 minutos), áudio
+16 MiB (até 60 segundos), arquivo 32 MiB, 10 arquivos por bloco e 4 origens por
+arquivo. Todos são configuráveis por variáveis `MEDIA_*` (veja
+`relay/env.example`). Arquivos com até 50 MiB são enviados em paralelo (até 3
+por vez) e direto por streaming para o relay, sem base64.
 
-if (typeof block === 'string') throw new Error(block);
-await onpostt.sendBlock(block);
-```
+A foto do perfil usa o mesmo fluxo com `content.media` contendo exatamente uma
+imagem. Salvar o perfil sem `media` remove a foto anterior.
 
-Salvar o perfil sem `image` remove a foto anterior. O demo mostra a prévia ao
-importar, redimensiona para até 150px, guarda o base64 canônico no bloco e usa a
-imagem como avatar no feed, nos perfis e nas conversas. A foto de publicação
-continua em 500px.
+No chat privado a mídia é **cifrada de ponta a ponta**: o cliente gera uma
+chave AES-256-GCM aleatória por arquivo, envia apenas o ciphertext (visibilidade
+`private`) e coloca `key`/`iv` dentro do envelope E2E da mensagem. A referência
+inclui `encrypted: true` e `encryption: { key, iv }`, mas o relay nunca vê a
+chave. Para ler, o cliente baixa o ciphertext com o token de leitura, confere
+tamanho/SHA-256 e descriptografa em memória (`blob:` URL).
+
+Quando a mídia não carrega, a interface diferencia:
+
+- `Mídia indisponível neste relay` — o relay respondeu, mas o arquivo não está
+  pronto ou falhou;
+- `Mídia não encontrada nos relays disponíveis.` — todos os relays
+  responderam 404;
+- falha de rede, falta de autorização e erro de descriptografia têm mensagens
+  próprias. Há botão de nova tentativa e cache curto de falha/origem.
 
 ### Mensagens
 
@@ -660,10 +632,12 @@ O relay valida o formato, mas não consegue ler o texto. O destinatário recebe
 uma cópia com id `<id>_rcp` para aparecer na caixa de entrada; o remetente lê a
 mensagem original.
 
-Na demo, o texto decifrado pode ser simples ou um JSON com `image`/`audio`.
-Imagens são redimensionadas para até 500px e comprimidas antes da cifragem.
-Áudios são gravados no navegador por no máximo 15 segundos e enviados em base64
-dentro do envelope. A lista de conversas mostra apenas contatos com mensagens
+Na demo, o texto decifrado pode ser simples ou um JSON com `media`. Fotos,
+vídeos, áudios e arquivos são cifrados com AES-256-GCM antes do upload; apenas o
+ciphertext vai para o relay e a chave viaja dentro do envelope E2E. Vídeos têm
+limite de 50 MiB por arquivo e áudios (gravados ou anexados) duram no máximo 60
+segundos. A lista de conversas mostra
+apenas contatos com mensagens
 enviadas ou recebidas por você; abrir uma conversa publica `message_read` e
 remove os indicadores de não lidas. Apagar uma conversa oculta o histórico
 apenas neste dispositivo (`localStorage`); as mensagens permanecem no relay e
@@ -787,7 +761,8 @@ Todas as variáveis estão documentadas em `env.example`. Resumo:
 | Limites WS | `SOCKET_PATH`, `SOCKET_MAX_*`, `RATE_LIMIT_MAX_WS` |
 | Presença | `SOCKET_MAX_PRESENCE_PUBKEYS`, `SOCKET_PRESENCE_GRACE_MS` |
 | Protocolo | `MAX_BLOCK_SIZE`, `MAX_CONTENT_SIZE`, `MAX_RESPONSE_BYTES`, `MAX_QUERY_*`, `VALIDATE_BLOCK_ID`, `READER_TOKEN_TTL_SECONDS` |
-| Imagens | `MAX_IMAGE_BYTES`, `MAX_IMAGE_DIMENSION`, `MAX_IMAGE_CONTENT_SIZE` |
+| Imagens legadas | `MAX_IMAGE_BYTES`, `MAX_IMAGE_DIMENSION`, `MAX_IMAGE_CONTENT_SIZE` |
+| Mídia | `MEDIA_ENABLED`, `MEDIA_DIR`, `MEDIA_STORAGE`, `MEDIA_MAX_*_BYTES`, `MEDIA_MAX_IMAGE_DIMENSION`, `MEDIA_MAX_FILES_PER_BLOCK`, `MEDIA_MAX_ORIGINS_PER_FILE`, `MEDIA_TOKEN_TTL_SECONDS`, `MEDIA_PENDING_TTL_SECONDS`, `MEDIA_REWRITE_IMAGES`, `MEDIA_FFPROBE_PATH`, `MEDIA_S3_*` |
 | Banco | `DATABASE_URL` ou `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` |
 | Pool | `MAX_POOL_SIZE`, `DB_*_TIMEOUT_MS`, `DB_SSL` |
 | Logs | `LOG_LEVEL`, `LOG_TO_FILE`, `LOG_DIR` |
@@ -820,7 +795,11 @@ desenvolvimento consciente. A mesma origem do relay é sempre permitida.
 │   ├── relay-http.js     # API, estáticos, CORS, CSP, rate limit
 │   ├── relay-socket.js   # assinaturas, fan-out, mensagens, heartbeat
 │   ├── protocol.js       # validação de blocos, query e filtros
-│   ├── image.js          # base64, magic bytes e dimensões reais de fotos
+│   ├── image.js          # base64 legado, magic bytes e dimensões reais
+│   ├── media.js          # validação de mídia, MIME real e chaves de objeto
+│   ├── mediaAuth.js      # token de upload e leitura privada
+│   ├── mediaRoutes.js    # POST/GET/HEAD/DELETE /media e limpeza
+│   ├── mediaStore.js     # backend local e S3-compatível
 │   ├── topics.js         # normalização e validação de tópicos
 │   ├── trending.js       # ranking SQL de tópicos em alta
 │   ├── crypto.js         # sha256, secp256k1, id canônico
@@ -887,6 +866,12 @@ desenvolvimento consciente. A mesma origem do relay é sempre permitida.
 - Rate limit, fan-out WebSocket e presença são em memória; para múltiplas
   instâncias, use um limitador/pub-sub compartilhado. A presença é efêmera e
   pode ficar momentaneamente indisponível após reinício do relay.
+- Mídia não é replicada automaticamente: cada arquivo existe apenas nos relays
+  que aceitaram o upload. Se todos saírem do ar, a interface mostra “Mídia não
+  encontrada nos relays disponíveis.”. Replicação pode ser feita por fora.
+- A leitura de mídia privada exige um token de leitura válido, mas o relay não
+  verifica se o leitor participa da conversa: o UUID não adivinhável funciona
+  como capability e a confidencialidade vem da chave AES no envelope E2E.
 - Mensagens não têm ratchet/forward secrecy entre mensagens; cada envio usa
   uma chave efêmera, mas o histórico continua legível com a chave privada.
 - A chave privada do usuário é responsabilidade do cliente.
