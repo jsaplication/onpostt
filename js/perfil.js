@@ -712,6 +712,44 @@
     return box;
   }
 
+  /**
+   * Atualiza só a área de comentários do cartão (e o contador do botão
+   * "Comentar"). Reações e carregamento da thread não precisam redesenhar
+   * o perfil inteiro nem recarregar as imagens dos posts.
+   */
+  function updateProfileCommentSurface(blockId, preserveForm) {
+    if (!blockId) return;
+    var comments = state.comments.get(blockId) || [];
+    var articles = document.querySelectorAll(
+      '#profile-posts .profile-post[data-social="' + blockId + '"]'
+    );
+
+    articles.forEach(function (article) {
+      var existing = article.querySelector('.comment-box');
+      if (state.openComments.has(blockId)) {
+        var box = renderComments({ id: blockId }, comments);
+        var oldList = preserveForm && existing ? existing.querySelector('.comment-list') : null;
+        var newList = box.querySelector('.comment-list');
+
+        if (existing && existing.parentNode && oldList && newList) {
+          // Mantém o formulário e o texto em digitação; troca só a lista.
+          existing.replaceChild(newList, oldList);
+        } else if (existing && existing.parentNode) {
+          existing.parentNode.replaceChild(box, existing);
+        } else {
+          article.appendChild(box);
+        }
+      } else if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+      }
+
+      var commentButton = article.querySelector('.post-actions [data-action="comment"]');
+      if (commentButton) {
+        commentButton.textContent = 'Comentar' + (comments.length ? ' (' + comments.length + ')' : '');
+      }
+    });
+  }
+
   function renderPost(post, repost) {
     var social = repost || post;
     var article = el('article', 'card profile-post' + (repost ? ' profile-repost' : ''));
@@ -896,11 +934,15 @@
         parts.push(
           state.posts.length +
             (state.posts.length >= MAX_POSTS ? '+' : '') +
-            ' publicação(ões)'
+            (state.posts.length === 1 ? ' publicação' : ' publicações')
         );
       }
       if (repostCount) {
-        parts.push(repostCount + (repostCount >= MAX_REPOSTS ? '+' : '') + ' repost(s)');
+        parts.push(
+          repostCount +
+            (repostCount >= MAX_REPOSTS ? '+' : '') +
+            (repostCount === 1 ? ' repost' : ' reposts')
+        );
       }
       postsCaptionText = parts.length
         ? parts.join(' e ') + '.'
@@ -948,7 +990,9 @@
     var photos = profilePhotos();
     clear(grid);
     photosCaptionText = photos.length
-      ? photos.length + (photos.length >= MAX_POSTS ? '+' : '') + ' foto(s)'
+      ? photos.length +
+        (photos.length >= MAX_POSTS ? '+' : '') +
+        (photos.length === 1 ? ' foto' : ' fotos')
       : 'Nenhuma foto ainda.';
 
     if (countNode) {
@@ -1249,6 +1293,7 @@
       return;
     }
 
+    var blockId = button && button.dataset ? button.dataset.block : '';
     var likeKey = commentId + REACTION_SEP + COMMENT_LIKE;
     var dislikeKey = commentId + REACTION_SEP + COMMENT_DISLIKE;
     if (state.reactionPending.has(likeKey) || state.reactionPending.has(dislikeKey)) return;
@@ -1274,7 +1319,7 @@
       state.reactionPending.delete(likeKey);
       state.reactionPending.delete(dislikeKey);
       button.disabled = false;
-      if (state.pubkey) renderProfile();
+      updateProfileCommentSurface(blockId, true);
     }
   }
 
@@ -1450,7 +1495,7 @@
       reportError(error.message);
     } finally {
       state.commentLoading.delete(blockId);
-      if (state.openComments.has(blockId)) renderProfile();
+      if (state.openComments.has(blockId)) updateProfileCommentSurface(blockId, true);
     }
   }
 

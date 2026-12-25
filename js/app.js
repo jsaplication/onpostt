@@ -2882,6 +2882,9 @@
   }
 
   async function handleCommentReaction(button, commentId, emoji) {
+    // O alvo da reação é o bloco do post (dataset.block). Sem esta referência,
+    // o finally falhava antes de atualizar a thread de comentários.
+    var blockId = button && button.dataset ? button.dataset.block : '';
     var likeKey = commentId + REACTION_SEP + COMMENT_LIKE;
     var dislikeKey = commentId + REACTION_SEP + COMMENT_DISLIKE;
     if (state.reactionPending.has(likeKey) || state.reactionPending.has(dislikeKey)) return;
