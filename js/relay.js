@@ -21,7 +21,8 @@
   'use strict';
 
   var DEFAULT_RELAYS = [
-    'https://relay1.onpostt.com'
+    'https://relay1.onpostt.com',
+    //'http://localhost:3000'
   ];
 
   var STORAGE_KEY = 'onpostt.demo.relays';
